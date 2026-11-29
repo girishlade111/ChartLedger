@@ -1,5 +1,6 @@
 import type { ChartNoteScreenAnchor } from './chartAnnotations';
 import { formatChartNoteTime } from './chartAnnotations';
+import type { PatternScreenGeometry } from './chartPatterns';
 import type { TrendLineScreenSegment } from './trendLines';
 
 export interface ComposeChartSnapshotInput {
@@ -12,6 +13,7 @@ export interface ComposeChartSnapshotInput {
   timeframe?: string;
   trendLines: TrendLineScreenSegment[];
   notes: ChartNoteScreenAnchor[];
+  patterns?: PatternScreenGeometry[];
   rsiInfo?: {
     enabled: boolean;
     period: number;
@@ -133,6 +135,83 @@ export function composeHighResChartSnapshot(
   ctx.save();
   ctx.translate(0, headerHeight);
   ctx.drawImage(input.chartCanvas, 0, 0, logicalWidth, logicalHeight);
+
+  // 3.5 Composite AI Chart Pattern Overlays if active
+  if (input.patterns && input.patterns.length > 0) {
+    for (const pg of input.patterns) {
+      ctx.save();
+      // Shaded highlight zone
+      ctx.fillStyle = pg.fillColor;
+      ctx.fillRect(
+        pg.zoneLeft,
+        pg.zoneTop,
+        Math.max(8, pg.zoneRight - pg.zoneLeft),
+        Math.max(8, pg.zoneBottom - pg.zoneTop)
+      );
+      ctx.strokeStyle = pg.color;
+      ctx.globalAlpha = 0.45;
+      ctx.setLineDash([4, 3]);
+      ctx.lineWidth = 1;
+      ctx.strokeRect(
+        pg.zoneLeft,
+        pg.zoneTop,
+        Math.max(8, pg.zoneRight - pg.zoneLeft),
+        Math.max(8, pg.zoneBottom - pg.zoneTop)
+      );
+      ctx.globalAlpha = 1;
+      ctx.setLineDash([]);
+
+      // Guide lines (Neckline / Support / Resistance)
+      for (const g of pg.guideLines) {
+        ctx.strokeStyle = pg.color;
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash(g.style === 'dashed' ? [5, 4] : []);
+        ctx.beginPath();
+        ctx.moveTo(g.x1, g.y1);
+        ctx.lineTo(g.x2, g.y2);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+
+      // Vertex polyline
+      if (pg.vertices.length >= 2) {
+        ctx.strokeStyle = pg.color;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(pg.vertices[0].x, pg.vertices[0].y);
+        for (let vi = 1; vi < pg.vertices.length; vi++) {
+          ctx.lineTo(pg.vertices[vi].x, pg.vertices[vi].y);
+        }
+        ctx.stroke();
+
+        for (const v of pg.vertices) {
+          ctx.beginPath();
+          ctx.arc(v.x, v.y, 3.5, 0, Math.PI * 2);
+          ctx.fillStyle = pg.color;
+          ctx.fill();
+          ctx.strokeStyle = bgColor;
+          ctx.lineWidth = 1.4;
+          ctx.stroke();
+        }
+      }
+
+      // Pattern label badge
+      const labelText = `${pg.pattern.name} · ${pg.pattern.confidence}%`;
+      ctx.font = '600 10px "Inter", system-ui, sans-serif';
+      const tw = ctx.measureText(labelText).width;
+      const bw = tw + 14;
+      const bh = 18;
+      const bx = Math.max(6, Math.min(pg.badgeX - bw / 2, logicalWidth - bw - 6));
+      const by = Math.max(6, pg.badgeY - bh / 2);
+      drawRoundedRect(ctx, bx, by, bw, bh, 4);
+      ctx.fillStyle = pg.color;
+      ctx.fill();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(labelText, bx + 7, by + bh / 2);
+      ctx.restore();
+    }
+  }
 
   // 4. Composite User-Drawn Trend Lines
   for (let i = 0; i < input.trendLines.length; i++) {

@@ -303,11 +303,19 @@ export function generateExtendedHistoricalFixture(
   const candles: OhlcvCandle[] = [];
   let prevClose = basePrice;
 
+  // Distinct scenario cycle parameters so Crypto, FX, and Equities move with realistic cross-market regimes
+  const phaseMacro = scenario === 'eurusd_range' ? 2.15 : scenario === 'spx_pullback' ? 0.65 : 0;
+  const freqMacro = scenario === 'eurusd_range' ? 0.23 : scenario === 'spx_pullback' ? 0.14 : 0.16;
+  const freqSwing = scenario === 'eurusd_range' ? 0.59 : scenario === 'spx_pullback' ? 0.29 : 0.37;
+  const phaseSwing = scenario === 'eurusd_range' ? 1.4 : scenario === 'spx_pullback' ? 2.6 : 0;
+  const freqMicro = scenario === 'eurusd_range' ? 1.91 : scenario === 'spx_pullback' ? 1.13 : 1.43;
+  const phaseMicro = scenario === 'eurusd_range' ? 2.2 : scenario === 'spx_pullback' ? 1.3 : 0.5;
+
   for (let i = 0; i < count; i++) {
     // Multi-frequency cycles create clean crossovers, oversold dips, and breakouts
-    const macroCycle = Math.sin(i * 0.16) * amp;
-    const swingCycle = Math.cos(i * 0.37) * (amp * 0.45);
-    const microNoise = Math.sin(i * 1.43 + 0.5) * (amp * 0.18);
+    const macroCycle = Math.sin(i * freqMacro + phaseMacro) * amp;
+    const swingCycle = Math.cos(i * freqSwing + phaseSwing) * (amp * 0.45);
+    const microNoise = Math.sin(i * freqMicro + phaseMicro) * (amp * 0.18);
 
     let trendShift = drift * i;
     if (scenario === 'spx_pullback') {

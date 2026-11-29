@@ -11,6 +11,7 @@ import {
   Eye,
   FilePlus2,
   FlaskConical,
+  Grid3X3,
   GripVertical,
   HelpCircle,
   History,
@@ -68,6 +69,7 @@ import {
 } from './workspace/CandlestickAlertsWidget';
 import { SnapshotGalleryView } from './workspace/SnapshotGalleryView';
 import { BacktestingView } from './workspace/BacktestingView';
+import { MarketCorrelationView } from './workspace/MarketCorrelationView';
 import type { CandlestickAnomalyDetection } from '../utils/candlestickAnomalyAlerts';
 import {
   AdminDashboardView,
@@ -79,6 +81,7 @@ export type WorkspaceSection =
   | 'overview'
   | 'new-analysis'
   | 'backtesting'
+  | 'correlation'
   | 'chat'
   | 'history'
   | 'saved'
@@ -466,6 +469,7 @@ export function WorkspaceShell({ onGoPublicHome }: WorkspaceShellProps) {
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
     { id: 'new-analysis', label: 'New Analysis', icon: FilePlus2 },
     { id: 'backtesting', label: 'Backtesting', icon: FlaskConical },
+    { id: 'correlation', label: 'Market Correlation', icon: Grid3X3 },
     { id: 'chat', label: 'AI Research Chat', icon: MessageSquare },
     { id: 'history', label: 'Analysis History', icon: History },
     { id: 'saved', label: 'Saved Analyses', icon: Star },
@@ -1290,7 +1294,19 @@ export function WorkspaceShell({ onGoPublicHome }: WorkspaceShellProps) {
             />
           )}
 
-          {section === 'backtesting' && <BacktestingView theme={theme} />}
+          {section === 'backtesting' && (
+            <BacktestingView
+              theme={theme}
+              onOpenCorrelation={() => setSection('correlation')}
+            />
+          )}
+
+          {section === 'correlation' && (
+            <MarketCorrelationView
+              theme={theme}
+              onOpenBacktesting={() => setSection('backtesting')}
+            />
+          )}
 
           {section === 'knowledge' && <KnowledgeBaseView />}
 

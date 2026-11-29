@@ -918,6 +918,128 @@ test('Full-stack API, Security, Tenant Isolation, RAG, SSE & Billing Integration
     assert.equal(xlsxBuf[2], 0x03);
     assert.equal(xlsxBuf[3], 0x04);
   });
+
+  await t.test('22. Market Correlation endpoint requires auth and calculates symmetric Pearson & Spearman matrices from backtest data', async () => {
+    const unauth = await reqJson('/api/correlations/matrix', {
+      method: 'POST',
+      body: { symbols: ['BTCUSDT', 'ETHUSDT'] },
+    });
+    assert.equal(unauth.status, 401);
+
+    const catalogRes = await reqJson('/api/correlations/catalog', { token: tokenA });
+    assert.equal(catalogRes.status, 200);
+    assert.ok(Array.isArray(catalogRes.data.catalog) && catalogRes.data.catalog.length >= 6);
+
+    const pearsonRes = await reqJson('/api/correlations/matrix', {
+      method: 'POST',
+      token: tokenA,
+      body: {
+        symbols: ['BTCUSDT', 'ETHUSDT', 'EURUSD', 'DXY', 'SPX500'],
+        timeframe: '4H',
+        candleCount: 180,
+        method: 'pearson',
+        dataSourceMode: 'backtest_fixtures',
+        rollingWindow: 24,
+      },
+    });
+    assert.equal(pearsonRes.status, 200, `Correlation matrix failed: ${JSON.stringify(pearsonRes.data)}`);
+    assert.equal(pearsonRes.data.symbols.length, 5);
+    assert.equal(pearsonRes.data.matrix.length, 5);
+    assert.equal(pearsonRes.data.matrix[0][0].value, 1);
+    assert.equal(pearsonRes.data.matrix[0][1].value, pearsonRes.data.matrix[1][0].value);
+    assert.ok(pearsonRes.data.summary.diversificationScore >= 0 && pearsonRes.data.summary.diversificationScore <= 100);
+    assert.ok(pearsonRes.data.assetStats.length === 5);
+
+    const spearmanRes = await reqJson('/api/correlations/matrix', {
+      method: 'POST',
+      token: tokenA,
+      body: {
+        symbols: ['BTCUSDT', 'EURUSD', 'DXY'],
+        timeframe: '1D',
+        candleCount: 120,
+        method: 'spearman',
+        dataSourceMode: 'backtest_fixtures',
+        rollingWindow: 20,
+      },
+    });
+    assert.equal(spearmanRes.status, 200);
+    assert.equal(spearmanRes.data.method, 'spearman');
+    assert.equal(spearmanRes.data.matrix.length, 3);
+  });
+
+  await t.test('23. Chart Pattern Recognition endpoint validates auth/candles and detects Head & Shoulders and Double Bottom patterns', async () => {
+    const unauth = await reqJson('/api/patterns/detect', {
+      method: 'POST',
+      body: { symbol: 'BTCUSDT', candles: [] },
+    });
+    assert.equal(unauth.status, 401);
+
+    const baseTs = 1762000000;
+    const hsPath = [
+      94, 96, 99, 102, 105, 109, 113, 115.5, 113, 109, 105, 102.5, 101.8, 104,
+      108, 113, 119, 124, 128.5, 125, 119, 113, 107, 103, 102.0, 105,
+      109, 113, 115.2, 112, 108, 104, 101, 98.5, 97, 96,
+    ];
+    const hsCandles = hsPath.map((close, idx) => {
+      const prev = idx > 0 ? hsPath[idx - 1] : close;
+      return {
+        time: baseTs + idx * 14400,
+        open: prev,
+        high: Math.max(prev, close) + 0.9,
+        low: Math.min(prev, close) - 0.9,
+        close,
+        volume: 1500 + idx * 20,
+      };
+    });
+
+    // Reject too-short candle payload
+    const invalidRes = await reqJson('/api/patterns/detect', {
+      method: 'POST',
+      token: tokenA,
+      body: { symbol: 'BTCUSDT', timeframe: '4H', candles: hsCandles.slice(0, 5), mode: 'structural' },
+    });
+    assert.equal(invalidRes.status, 400);
+
+    // Structural geometric verification on Head & Shoulders
+    const hsRes = await reqJson('/api/patterns/detect', {
+      method: 'POST',
+      token: tokenA,
+      body: { symbol: 'BTCUSDT', timeframe: '4H', candles: hsCandles, mode: 'structural' },
+    });
+    assert.equal(hsRes.status, 200, `Pattern detect failed: ${JSON.stringify(hsRes.data)}`);
+    assert.ok(
+      hsRes.data.patterns.some((p: any) => p.type === 'head_and_shoulders'),
+      `Expected head_and_shoulders in ${JSON.stringify(hsRes.data.patterns)}`
+    );
+
+    // Double bottom test
+    const dbPath = [
+      112, 109, 105, 101, 97, 93, 90, 88.2, 91, 95, 99, 102.5, 104.2,
+      101, 97, 93, 90, 88.6, 91, 95, 99, 103, 106, 109, 111, 113,
+    ];
+    const dbCandles = dbPath.map((close, idx) => {
+      const prev = idx > 0 ? dbPath[idx - 1] : close;
+      return {
+        time: baseTs + idx * 14400,
+        open: prev,
+        high: Math.max(prev, close) + 0.8,
+        low: Math.min(prev, close) - 0.8,
+        close,
+        volume: 1400 + idx * 25,
+      };
+    });
+
+    const dbRes = await reqJson('/api/patterns/detect', {
+      method: 'POST',
+      token: tokenA,
+      body: { symbol: 'ETHUSDT', timeframe: '4H', candles: dbCandles, mode: 'structural' },
+    });
+    assert.equal(dbRes.status, 200);
+    assert.ok(
+      dbRes.data.patterns.some((p: any) => p.type === 'double_bottom'),
+      `Expected double_bottom in ${JSON.stringify(dbRes.data.patterns)}`
+    );
+  });
 });
 
 

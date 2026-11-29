@@ -14,8 +14,11 @@ import {
   Check,
   FileJson,
   FileSpreadsheet,
+  Loader2,
   MessageSquarePlus,
   Pencil,
+  RefreshCw,
+  Sparkles,
   Trash2,
   Undo2,
   X,
@@ -57,8 +60,19 @@ import {
   type ChartNoteScreenAnchor,
   type ChartTextNote,
 } from '../utils/chartAnnotations';
+import {
+  computePatternScreenGeometry,
+  detectStructuralChartPatterns,
+  type DetectedChartPattern,
+  type PatternScreenGeometry,
+} from '../utils/chartPatterns';
 
 type InteractionMode = 'pan' | 'trendline' | 'note';
+
+const patternRecognitionCache = new Map<
+  string,
+  { patterns: DetectedChartPattern[]; provider: string; model: string }
+>();
 
 interface CandlestickChartProps {
   candles: OhlcvCandle[];
@@ -71,6 +85,8 @@ interface CandlestickChartProps {
   enableRsiOverlay?: boolean;
   defaultShowRsi?: boolean;
   rsiPeriod?: number;
+  enablePatternRecognition?: boolean;
+  autoDetectPatterns?: boolean;
   symbol?: string;
   timeframe?: string;
   title?: string;
@@ -92,6 +108,8 @@ export function CandlestickChart({
   enableRsiOverlay = true,
   defaultShowRsi = false,
   rsiPeriod = 14,
+  enablePatternRecognition = true,
+  autoDetectPatterns = true,
   symbol,
   timeframe,
   title,
@@ -138,6 +156,15 @@ export function CandlestickChart({
   const [snapshotSavedToGallery, setSnapshotSavedToGallery] = useState(false);
   const anomalyNotifiedRef = useRef<string>('');
 
+  // AI-driven chart pattern recognition state
+  const [detectedPatterns, setDetectedPatterns] = useState<DetectedChartPattern[]>([]);
+  const [showPatterns, setShowPatterns] = useState<boolean>(true);
+  const [selectedPatternId, setSelectedPatternId] = useState<string | null>(null);
+  const [patternLoading, setPatternLoading] = useState<boolean>(false);
+  const [patternError, setPatternError] = useState<string | null>(null);
+  const [patternProviderLabel, setPatternProviderLabel] = useState<string | null>(null);
+  const patternScanKeyRef = useRef<string>('');
+
   const drawMode = interactionMode === 'trendline';
   const noteMode = interactionMode === 'note';
 
@@ -178,6 +205,93 @@ export function CandlestickChart({
       onAnomaliesDetected(detected);
     }
   }, [candles, symbol, timeframe, onAnomaliesDetected]);
+
+  // AI-driven chart pattern recognition scanner (auto-runs once per chart dataset)
+  const runPatternDetection = useCallback(
+    async (options?: { force?: boolean; mode?: 'ai' | 'structural' }) => {
+      if (!enablePatternRecognition || candles.length < 20) return;
+      const mode = options?.mode ?? 'ai';
+      const firstTs = candles[0]?.time ?? 0;
+      const lastTs = candles[candles.length - 1]?.time ?? 0;
+      const cacheKey = `${symbol || 'CHART'}:${timeframe || '4H'}:${firstTs}:${lastTs}:${candles.length}:${mode}`;
+
+      if (!options?.force) {
+        const cached = patternRecognitionCache.get(cacheKey);
+        if (cached) {
+          setDetectedPatterns(cached.patterns);
+          setPatternProviderLabel(
+            cached.provider === 'gemini'
+              ? `Gemini AI (${cached.model})`
+              : 'Geometric Structural Engine'
+          );
+          setSelectedPatternId((prev) =>
+            prev && cached.patterns.some((p) => p.id === prev)
+              ? prev
+              : cached.patterns[0]?.id ?? null
+          );
+          setPatternError(null);
+          return;
+        }
+      }
+
+      const token = getAuthToken();
+      if (!token) {
+        // Unauthenticated public demo preview uses transparent local structural preview
+        const localPatterns = detectStructuralChartPatterns(candles, 3);
+        setDetectedPatterns(localPatterns);
+        setSelectedPatternId(localPatterns[0]?.id ?? null);
+        setPatternProviderLabel('Demo Structural Preview');
+        setPatternError(null);
+        return;
+      }
+
+      setPatternLoading(true);
+      setPatternError(null);
+      try {
+        const res = await apiFetch<{
+          patterns: DetectedChartPattern[];
+          provider: string;
+          model: string;
+        }>('/api/patterns/detect', {
+          method: 'POST',
+          body: JSON.stringify({
+            symbol: symbol || 'CHART',
+            timeframe: timeframe || '4H',
+            candles: candles.slice(-240),
+            mode,
+          }),
+        });
+        const nextPatterns = Array.isArray(res.patterns) ? res.patterns : [];
+        patternRecognitionCache.set(cacheKey, {
+          patterns: nextPatterns,
+          provider: res.provider,
+          model: res.model,
+        });
+        setDetectedPatterns(nextPatterns);
+        setSelectedPatternId(nextPatterns[0]?.id ?? null);
+        setPatternProviderLabel(
+          res.provider === 'gemini'
+            ? `Gemini AI (${res.model})`
+            : 'Geometric Structural Engine'
+        );
+      } catch (err: any) {
+        setPatternError(err?.message || 'AI pattern recognition failed. Please retry.');
+      } finally {
+        setPatternLoading(false);
+      }
+    },
+    [candles, enablePatternRecognition, symbol, timeframe]
+  );
+
+  useEffect(() => {
+    if (!enablePatternRecognition || !autoDetectPatterns || candles.length < 20) return;
+    const firstTs = candles[0]?.time ?? 0;
+    const lastTs = candles[candles.length - 1]?.time ?? 0;
+    const key = `${symbol || 'CHART'}:${timeframe || '4H'}:${firstTs}:${lastTs}:${candles.length}`;
+    if (patternScanKeyRef.current === key) return;
+    patternScanKeyRef.current = key;
+    void runPatternDetection({ mode: 'ai' });
+  }, [candles, enablePatternRecognition, autoDetectPatterns, symbol, timeframe, runPatternDetection]);
 
   // Auto-focus inline note composer input when placed
   useEffect(() => {
@@ -512,6 +626,51 @@ export function CandlestickChart({
     return out;
   }, [notes, projectPoint, viewportTick, chartSize]);
 
+  const renderedPatterns = useMemo<PatternScreenGeometry[]>(() => {
+    void viewportTick;
+    void chartSize;
+    void chartReadyTick;
+    if (!enablePatternRecognition || !showPatterns || detectedPatterns.length === 0) return [];
+    const chart = chartRef.current;
+    const series = candleSeriesRef.current;
+    if (!chart || !series) return [];
+
+    const timeToX = (t: number): number | null => {
+      let x = chart.timeScale().timeToCoordinate(t as any);
+      if (x === null || !Number.isFinite(x)) {
+        const idx = findNearestCandleIndex(candlesRef.current, t);
+        if (idx >= 0) {
+          x = chart.timeScale().logicalToCoordinate(idx as any);
+        }
+      }
+      return x !== null && Number.isFinite(x) ? Number(x) : null;
+    };
+    const priceToY = (p: number): number | null => {
+      const y = series.priceToCoordinate(p);
+      return y !== null && Number.isFinite(y) ? Number(y) : null;
+    };
+
+    const out: PatternScreenGeometry[] = [];
+    for (const pat of detectedPatterns) {
+      const geom = computePatternScreenGeometry(
+        pat,
+        timeToX,
+        priceToY,
+        chartSize.width,
+        chartSize.height
+      );
+      if (geom) out.push(geom);
+    }
+    return out;
+  }, [
+    detectedPatterns,
+    enablePatternRecognition,
+    showPatterns,
+    viewportTick,
+    chartSize,
+    chartReadyTick,
+  ]);
+
   const previewSegment = useMemo(() => {
     void viewportTick;
     void chartSize;
@@ -710,6 +869,7 @@ export function CandlestickChart({
         timeframe,
         trendLines: renderedSegments,
         notes: renderedNotes,
+        patterns: renderedPatterns,
         rsiInfo: {
           enabled: showRsi && rsiAvailable,
           period: rsiPeriod,
@@ -822,7 +982,9 @@ export function CandlestickChart({
     countParts.push(`${notes.length} ${notes.length === 1 ? 'note' : 'notes'}`);
   }
 
-  const showToolbar = enableDrawing || enableRsiOverlay;
+  const showToolbar = enableDrawing || enableRsiOverlay || enablePatternRecognition;
+  const activeSelectedPattern =
+    detectedPatterns.find((p) => p.id === selectedPatternId) ?? detectedPatterns[0] ?? null;
 
   // Clamp note composer popover safely inside the chart bounds
   const composerLeft = pendingNoteAnchor
@@ -838,6 +1000,8 @@ export function CandlestickChart({
       data-trendline-count={trendLines.length}
       data-note-count={notes.length}
       data-rsi-enabled={showRsi && rsiAvailable ? 'true' : 'false'}
+      data-pattern-count={detectedPatterns.length}
+      data-patterns-visible={showPatterns ? 'true' : 'false'}
       className="w-full overflow-hidden rounded-lg border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-[#111114]"
     >
       {/* Interactive Technical Analysis Toolbar */}
@@ -902,6 +1066,60 @@ export function CandlestickChart({
                 <Activity className="h-3.5 w-3.5" aria-hidden="true" />
                 RSI ({rsiPeriod})
               </button>
+            )}
+
+            {enablePatternRecognition && candles.length >= 20 && (
+              <div className="inline-flex items-center gap-1">
+                <button
+                  type="button"
+                  data-testid="ai-pattern-toggle"
+                  aria-pressed={showPatterns}
+                  onClick={() => {
+                    if (!showPatterns && detectedPatterns.length === 0 && !patternLoading) {
+                      setShowPatterns(true);
+                      void runPatternDetection({ force: true, mode: 'ai' });
+                    } else {
+                      setShowPatterns((prev) => !prev);
+                    }
+                  }}
+                  title="Toggle AI-driven chart pattern highlights (Head and Shoulders, Double Bottoms, Triangles)"
+                  className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
+                    showPatterns && detectedPatterns.length > 0
+                      ? 'border-amber-500/70 bg-amber-500/15 text-amber-800 hover:bg-amber-500/25 dark:border-amber-500/60 dark:bg-amber-500/15 dark:text-amber-300'
+                      : 'border-zinc-300 bg-white text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-[#18181B] dark:text-zinc-200 dark:hover:bg-zinc-800'
+                  }`}
+                >
+                  {patternLoading ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-500" aria-hidden="true" />
+                  ) : (
+                    <Sparkles className="h-3.5 w-3.5 text-amber-500" aria-hidden="true" />
+                  )}
+                  <span>
+                    {patternLoading
+                      ? 'Scanning AI Patterns...'
+                      : detectedPatterns.length > 0
+                        ? `AI Patterns (${detectedPatterns.length})`
+                        : 'AI Patterns'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="ai-pattern-rescan-btn"
+                  disabled={patternLoading}
+                  onClick={() => {
+                    setShowPatterns(true);
+                    void runPatternDetection({ force: true, mode: 'ai' });
+                  }}
+                  aria-label="Re-scan chart with AI pattern recognition"
+                  title="Re-scan candlestick chart with Gemini AI pattern recognition"
+                  className="inline-flex items-center justify-center rounded-md border border-zinc-300 bg-white p-1 text-zinc-600 transition-colors hover:border-amber-500 hover:text-amber-600 disabled:opacity-40 dark:border-zinc-700 dark:bg-[#18181B] dark:text-zinc-400 dark:hover:border-amber-500 dark:hover:text-amber-400"
+                >
+                  <RefreshCw
+                    className={`h-3 w-3 ${patternLoading ? 'animate-spin' : ''}`}
+                    aria-hidden="true"
+                  />
+                </button>
+              </div>
             )}
 
             {/* Color Swatches */}
@@ -1082,7 +1300,7 @@ export function CandlestickChart({
           </div>
         )}
 
-        {enableDrawing && (
+        {(enableDrawing || (enablePatternRecognition && renderedPatterns.length > 0)) && (
           <svg
             data-testid="trendline-svg-overlay"
             width={chartSize.width}
@@ -1093,6 +1311,143 @@ export function CandlestickChart({
               interactionMode !== 'pan' ? 'pointer-events-auto cursor-crosshair' : 'pointer-events-none'
             }`}
           >
+            {/* AI-Driven Chart Pattern Overlays (Head & Shoulders, Double Bottoms, Triangles, etc.) */}
+            {enablePatternRecognition &&
+              showPatterns &&
+              renderedPatterns.map((pg) => {
+                const isFocused = selectedPatternId === pg.pattern.id;
+                const polyPoints = pg.vertices.map((v) => `${v.x.toFixed(1)},${v.y.toFixed(1)}`).join(' ');
+                const labelText = `${pg.pattern.name} · ${pg.pattern.confidence}%`;
+                const pillWidth = Math.max(106, labelText.length * 6.4 + 16);
+                const pillX = Math.max(
+                  6,
+                  Math.min(pg.badgeX - pillWidth / 2, Math.max(6, chartSize.width - pillWidth - 6))
+                );
+                const pillY = Math.max(6, pg.badgeY - 10);
+
+                return (
+                  <g
+                    key={pg.pattern.id}
+                    data-testid="chart-pattern-overlay"
+                    data-pattern-type={pg.pattern.type}
+                    opacity={selectedPatternId && !isFocused ? 0.55 : 1}
+                  >
+                    {/* Translucent shaded highlight zone */}
+                    <rect
+                      x={pg.zoneLeft}
+                      y={pg.zoneTop}
+                      width={Math.max(12, pg.zoneRight - pg.zoneLeft)}
+                      height={Math.max(12, pg.zoneBottom - pg.zoneTop)}
+                      rx={6}
+                      fill={pg.fillColor}
+                      stroke={pg.color}
+                      strokeOpacity={isFocused ? 0.7 : 0.35}
+                      strokeWidth={isFocused ? 1.5 : 1}
+                      strokeDasharray="4 3"
+                    />
+
+                    {/* Neckline / Support / Resistance guide lines */}
+                    {pg.guideLines.map((gl, gIdx) => (
+                      <g key={`${pg.pattern.id}-g-${gIdx}`}>
+                        <line
+                          x1={gl.x1}
+                          y1={gl.y1}
+                          x2={gl.x2}
+                          y2={gl.y2}
+                          stroke={pg.color}
+                          strokeWidth={isFocused ? 1.8 : 1.4}
+                          strokeDasharray={gl.style === 'dashed' ? '6 4' : undefined}
+                          strokeOpacity={0.9}
+                        />
+                        <text
+                          x={Math.min(gl.x2 - 4, chartSize.width - 68)}
+                          y={Math.max(14, gl.y2 - 5)}
+                          fill={pg.color}
+                          fontSize={9.5}
+                          fontFamily='"JetBrains Mono", monospace'
+                          fontWeight={600}
+                        >
+                          {gl.label}
+                        </text>
+                      </g>
+                    ))}
+
+                    {/* Pattern structural polyline connecting vertices */}
+                    {pg.vertices.length >= 2 && (
+                      <polyline
+                        points={polyPoints}
+                        fill="none"
+                        stroke={pg.color}
+                        strokeWidth={isFocused ? 2.4 : 1.9}
+                        strokeLinejoin="round"
+                        strokeLinecap="round"
+                      />
+                    )}
+
+                    {/* Labeled swing vertices */}
+                    {pg.vertices.map((v, vIdx) => (
+                      <g key={`${pg.pattern.id}-v-${vIdx}`}>
+                        <circle
+                          cx={v.x}
+                          cy={v.y}
+                          r={isFocused ? 4.5 : 3.5}
+                          fill={pg.color}
+                          stroke={theme === 'dark' ? '#111114' : '#FFFFFF'}
+                          strokeWidth={1.5}
+                        />
+                        {isFocused && (
+                          <text
+                            x={v.x}
+                            y={v.y < 30 ? v.y + 14 : v.y - 8}
+                            textAnchor="middle"
+                            fill={theme === 'dark' ? '#F4F4F5' : '#18181B'}
+                            fontSize={9}
+                            fontFamily='"JetBrains Mono", monospace'
+                            fontWeight={600}
+                          >
+                            {v.label}
+                          </text>
+                        )}
+                      </g>
+                    ))}
+
+                    {/* Floating Pattern Name + Confidence Badge */}
+                    <g
+                      className={
+                        interactionMode === 'pan'
+                          ? 'pointer-events-auto cursor-pointer'
+                          : 'pointer-events-none'
+                      }
+                      onClick={(e) => {
+                        if (interactionMode !== 'pan') return;
+                        e.stopPropagation();
+                        setSelectedPatternId(pg.pattern.id);
+                      }}
+                    >
+                      <rect
+                        x={pillX}
+                        y={pillY}
+                        width={pillWidth}
+                        height={19}
+                        rx={4}
+                        fill={pg.color}
+                      />
+                      <text
+                        x={pillX + pillWidth / 2}
+                        y={pillY + 12.5}
+                        textAnchor="middle"
+                        fill="#FFFFFF"
+                        fontSize={10}
+                        fontFamily='"Inter", system-ui, sans-serif'
+                        fontWeight={600}
+                      >
+                        {labelText}
+                      </text>
+                    </g>
+                  </g>
+                );
+              })}
+
             {/* Rendered user-drawn trend lines */}
             {renderedSegments.map((seg) => {
               const isSelected = selectedLineId === seg.id;
@@ -1360,6 +1715,132 @@ export function CandlestickChart({
           </div>
         )}
       </div>
+
+      {/* AI Chart Pattern Recognition Strip */}
+      {enablePatternRecognition && (patternError || detectedPatterns.length > 0) && (
+        <div
+          data-testid="chart-pattern-list"
+          className="space-y-2 border-t border-zinc-200 bg-zinc-50/80 px-3 py-2.5 text-xs dark:border-zinc-800 dark:bg-[#0D0D10]"
+        >
+          {patternError ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-700 dark:text-amber-300">
+              <span>AI Pattern Recognition: {patternError}</span>
+              <button
+                type="button"
+                data-testid="ai-pattern-structural-fallback-btn"
+                onClick={() => {
+                  setShowPatterns(true);
+                  void runPatternDetection({ force: true, mode: 'structural' });
+                }}
+                className="rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 font-medium hover:bg-amber-500/20"
+              >
+                Run Local Structural Scan
+              </button>
+            </div>
+          ) : (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="inline-flex items-center gap-1 font-medium text-zinc-600 dark:text-zinc-400">
+                    <Sparkles className="h-3 w-3 text-amber-500" aria-hidden="true" />
+                    Detected Patterns:
+                  </span>
+                  {detectedPatterns.map((pat) => {
+                    const isFocused = activeSelectedPattern?.id === pat.id;
+                    const dirStyles =
+                      pat.direction === 'bullish'
+                        ? isFocused
+                          ? 'border-emerald-500 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                          : 'border-zinc-200 bg-white text-zinc-700 hover:border-emerald-400 dark:border-zinc-800 dark:bg-[#111114] dark:text-zinc-300'
+                        : pat.direction === 'bearish'
+                          ? isFocused
+                            ? 'border-rose-500 bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                            : 'border-zinc-200 bg-white text-zinc-700 hover:border-rose-400 dark:border-zinc-800 dark:bg-[#111114] dark:text-zinc-300'
+                          : isFocused
+                            ? 'border-amber-500 bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                            : 'border-zinc-200 bg-white text-zinc-700 hover:border-amber-400 dark:border-zinc-800 dark:bg-[#111114] dark:text-zinc-300';
+
+                    return (
+                      <button
+                        key={pat.id}
+                        type="button"
+                        data-testid={`chart-pattern-item-${pat.type}`}
+                        onClick={() => {
+                          setShowPatterns(true);
+                          setSelectedPatternId(pat.id);
+                        }}
+                        className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${dirStyles}`}
+                      >
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            pat.direction === 'bullish'
+                              ? 'bg-emerald-500'
+                              : pat.direction === 'bearish'
+                                ? 'bg-rose-500'
+                                : 'bg-amber-500'
+                          }`}
+                          aria-hidden="true"
+                        />
+                        <span>{pat.name}</span>
+                        <span className="font-mono text-[10px] opacity-80">{pat.confidence}%</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                {patternProviderLabel && (
+                  <span
+                    data-testid="chart-pattern-provider"
+                    className="font-mono text-[10px] text-zinc-500 dark:text-zinc-400"
+                  >
+                    {patternProviderLabel}
+                  </span>
+                )}
+              </div>
+
+              {activeSelectedPattern && showPatterns && (
+                <div
+                  data-testid="chart-pattern-detail"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-zinc-200 bg-white px-2.5 py-2 text-[11px] dark:border-zinc-800 dark:bg-[#111114]"
+                >
+                  <p className="max-w-2xl text-zinc-700 dark:text-zinc-300">
+                    <span className="font-semibold text-zinc-950 dark:text-zinc-100">
+                      {activeSelectedPattern.name} ({activeSelectedPattern.direction},{' '}
+                      {activeSelectedPattern.status}):
+                    </span>{' '}
+                    {activeSelectedPattern.rationale}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-3 font-mono text-[10px] tabular-nums text-zinc-600 dark:text-zinc-400">
+                    {activeSelectedPattern.breakoutLevel !== null && (
+                      <span>
+                        Breakout:{' '}
+                        <strong className="text-zinc-950 dark:text-zinc-100">
+                          {formatTrendLinePrice(activeSelectedPattern.breakoutLevel)}
+                        </strong>
+                      </span>
+                    )}
+                    {activeSelectedPattern.targetPrice !== null && (
+                      <span>
+                        Target:{' '}
+                        <strong className="text-emerald-600 dark:text-emerald-400">
+                          {formatTrendLinePrice(activeSelectedPattern.targetPrice)}
+                        </strong>
+                      </span>
+                    )}
+                    {activeSelectedPattern.invalidationPrice !== null && (
+                      <span>
+                        Invalidation:{' '}
+                        <strong className="text-rose-600 dark:text-rose-400">
+                          {formatTrendLinePrice(activeSelectedPattern.invalidationPrice)}
+                        </strong>
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      )}
 
       {/* Drawn Trend Lines & Time-Anchored Notes Summary Strip */}
       {enableDrawing && (trendLines.length > 0 || notes.length > 0) && (
