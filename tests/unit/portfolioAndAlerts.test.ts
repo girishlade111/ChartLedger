@@ -28,6 +28,11 @@ import {
   buildWorkspaceKpisCsv,
   escapeCsvCell,
 } from '../../src/utils/csvExport';
+import {
+  buildInstrumentSearchCatalog,
+  detectCrossedAlertsFromQuotes,
+  searchWorkspaceItems,
+} from '../../src/utils/workspaceSearchAndAlerts';
 import type { OhlcvCandle } from '../../src/utils/indicators';
 
 test('evaluatePriceAlert triggers accurately for above/below conditions and respects paused/triggered status', () => {
@@ -411,6 +416,97 @@ test('csvExport builders format RFC 4180 CSVs and neutralize spreadsheet formula
   assert.equal(kpisCsv.split('\r\n').length, 5);
   assert.ok(kpisCsv.includes('Analyses This Month,3,15,Free Research'));
 });
+
+test('workspaceSearchAndAlerts ranks instruments/reports and detects crossed alerts from widget quotes with dedupe', () => {
+  const catalog = buildInstrumentSearchCatalog({
+    holdings: [{ symbol: 'BTCUSDT', market: 'Crypto', livePrice: 64250, change24hPercent: 2.1 }],
+    watchlist: [{ symbol: 'ETHUSDT', market: 'Crypto' }],
+    alerts: [{ symbol: 'BTCUSDT', market: 'Crypto', livePrice: 64250 }],
+  });
+  const btcEntry = catalog.find((i) => i.symbol === 'BTCUSDT');
+  assert.ok(btcEntry);
+  assert.deepEqual(btcEntry.tags, ['Holding', 'Alert']);
+  assert.equal(btcEntry.livePrice, 64250);
+
+  const searchRes = searchWorkspaceItems({
+    query: 'btc',
+    instruments: catalog,
+    reports: [
+      {
+        id: 'rep-1',
+        title: 'BTC 4H Liquidity Sweep Analysis',
+        symbol: 'BTCUSDT',
+        market: 'Crypto',
+        timeframe: '4H',
+        marketBias: 'bullish',
+        isFavorite: true,
+        createdAt: '2026-11-25T10:00:00Z',
+      },
+      {
+        id: 'rep-2',
+        title: 'EURUSD Range Review',
+        symbol: 'EURUSD',
+        market: 'Forex',
+        timeframe: '1H',
+        marketBias: 'neutral',
+        isFavorite: false,
+        createdAt: '2026-11-25T09:00:00Z',
+      },
+    ],
+  });
+  assert.equal(searchRes.instruments[0].symbol, 'BTCUSDT');
+  assert.equal(searchRes.reports.length, 1);
+  assert.equal(searchRes.reports[0].id, 'rep-1');
+
+  const alerts = [
+    {
+      id: 'al-1',
+      symbol: 'BTCUSDT',
+      market: 'Crypto',
+      condition: 'above' as const,
+      targetPrice: 60000,
+      note: 'Breakout watch',
+      status: 'active' as const,
+    },
+    {
+      id: 'al-2',
+      symbol: 'ETHUSDT',
+      market: 'Crypto',
+      condition: 'below' as const,
+      targetPrice: 1500,
+      status: 'active' as const,
+    },
+    {
+      id: 'al-3',
+      symbol: 'BTCUSDT',
+      market: 'Crypto',
+      condition: 'above' as const,
+      targetPrice: 50000,
+      status: 'paused' as const,
+    },
+  ];
+  const notified = new Set<string>();
+  const firstPass = detectCrossedAlertsFromQuotes({
+    alerts,
+    quotesBySymbol: { BTCUSDT: 64250, ETHUSDT: 1850 },
+    notifiedKeys: notified,
+    nowIso: '2026-11-25T10:30:00Z',
+  });
+  assert.equal(firstPass.length, 1);
+  assert.equal(firstPass[0].alertId, 'al-1');
+  assert.equal(firstPass[0].source, 'widget_monitor');
+  assert.equal(firstPass[0].triggeredPrice, 64250);
+
+  // Deduplication prevents duplicate toasts/browser notifications for the same crossed alert
+  notified.add(firstPass[0].dedupeKey);
+  const secondPass = detectCrossedAlertsFromQuotes({
+    alerts,
+    quotesBySymbol: { BTCUSDT: 64500, ETHUSDT: 1850 },
+    notifiedKeys: notified,
+  });
+  assert.equal(secondPass.length, 0);
+});
+
 
 
 

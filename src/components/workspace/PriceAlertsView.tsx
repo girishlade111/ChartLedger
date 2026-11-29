@@ -13,6 +13,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { apiFetch } from '../../lib/api';
+import type { TriggeredAlertNotification } from '../../utils/workspaceSearchAndAlerts';
 
 export interface PriceAlertRecord {
   id: string;
@@ -45,6 +46,8 @@ interface PriceAlertsViewProps {
   onClearInitialSymbol?: () => void;
   onAnalyzeSymbol: (symbol: string) => void;
   onTriggeredCountChange?: (count: number) => void;
+  onAlertsSynced?: (alerts: PriceAlertRecord[]) => void;
+  onAlertsTriggered?: (events: TriggeredAlertNotification[]) => void;
   onOpenAlertHistory?: () => void;
   onOpenNotificationSettings?: () => void;
 }
@@ -67,6 +70,8 @@ export function PriceAlertsView({
   onClearInitialSymbol,
   onAnalyzeSymbol,
   onTriggeredCountChange,
+  onAlertsSynced,
+  onAlertsTriggered,
   onOpenAlertHistory,
   onOpenNotificationSettings,
 }: PriceAlertsViewProps) {
@@ -78,6 +83,13 @@ export function PriceAlertsView({
   const [filter, setFilter] = useState<'all' | 'active' | 'triggered' | 'paused'>('all');
   const [recentNotice, setRecentNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [browserNotifPermission, setBrowserNotifPermission] = useState<
+    NotificationPermission | 'unsupported'
+  >(() =>
+    typeof window !== 'undefined' && 'Notification' in window
+      ? Notification.permission
+      : 'unsupported'
+  );
 
   const [symbol, setSymbol] = useState(initialSymbol || 'BTCUSDT');
   const [market, setMarket] = useState('Crypto');
@@ -87,6 +99,19 @@ export function PriceAlertsView({
   );
   const [note, setNote] = useState('');
   const [creating, setCreating] = useState(false);
+
+  const handleRequestBrowserNotifications = async () => {
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      setBrowserNotifPermission('unsupported');
+      return;
+    }
+    try {
+      const perm = await Notification.requestPermission();
+      setBrowserNotifPermission(perm);
+    } catch {
+      setBrowserNotifPermission(Notification.permission);
+    }
+  };
 
   useEffect(() => {
     if (initialSymbol) {
@@ -105,7 +130,14 @@ export function PriceAlertsView({
       try {
         const res = await apiFetch<{
           alerts: PriceAlertRecord[];
-          newlyTriggered: Array<{ symbol: string; condition: string; targetPrice: number; triggeredPrice: number }>;
+          newlyTriggered: Array<{
+            id?: string;
+            symbol: string;
+            condition: 'above' | 'below';
+            targetPrice: number;
+            triggeredPrice: number;
+            note?: string;
+          }>;
           checkedAt: string;
         }>(fresh ? '/api/alerts/evaluate' : '/api/alerts', {
           method: fresh ? 'POST' : 'GET',
@@ -114,12 +146,26 @@ export function PriceAlertsView({
         setLastCheckedAt(res.checkedAt);
         const triggeredTotal = res.alerts.filter((a) => a.status === 'triggered').length;
         onTriggeredCountChange?.(triggeredTotal);
+        onAlertsSynced?.(res.alerts);
         if (res.newlyTriggered && res.newlyTriggered.length > 0) {
           const first = res.newlyTriggered[0];
           setRecentNotice(
             `Price alert triggered: ${first.symbol} crossed ${first.condition} $${formatPrice(
               first.targetPrice
             )} (live spot $${formatPrice(first.triggeredPrice)}).`
+          );
+          onAlertsTriggered?.(
+            res.newlyTriggered.map((item) => ({
+              dedupeKey: `${item.id || item.symbol}:${item.condition}:${item.targetPrice}`,
+              alertId: item.id || item.symbol,
+              symbol: item.symbol,
+              condition: item.condition,
+              targetPrice: item.targetPrice,
+              triggeredPrice: item.triggeredPrice,
+              note: item.note,
+              source: 'realtime_engine',
+              triggeredAt: res.checkedAt,
+            }))
           );
         }
       } catch (err: any) {
@@ -129,7 +175,7 @@ export function PriceAlertsView({
         setEvaluating(false);
       }
     },
-    [onTriggeredCountChange]
+    [onTriggeredCountChange, onAlertsSynced, onAlertsTriggered]
   );
 
   useEffect(() => {
@@ -178,6 +224,19 @@ export function PriceAlertsView({
             res.alert.targetPrice
           )} — alert triggered immediately against real-time spot price.`
         );
+        onAlertsTriggered?.([
+          {
+            dedupeKey: `${res.alert.id}:${res.alert.condition}:${res.alert.targetPrice}`,
+            alertId: res.alert.id,
+            symbol: res.alert.symbol,
+            condition: res.alert.condition,
+            targetPrice: res.alert.targetPrice,
+            triggeredPrice: res.alert.triggeredPrice ?? res.alert.targetPrice,
+            note: res.alert.note,
+            source: 'realtime_engine',
+            triggeredAt: res.alert.triggeredAt || new Date().toISOString(),
+          },
+        ]);
       }
       await fetchAlerts(false);
     } catch (err: any) {
@@ -369,11 +428,32 @@ export function PriceAlertsView({
             </select>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
             {lastCheckedAt && (
               <span className="font-mono text-[11px] tabular-nums text-zinc-500">
                 Last evaluated: {new Date(lastCheckedAt).toLocaleTimeString()}
               </span>
+            )}
+            {browserNotifPermission !== 'unsupported' && (
+              <button
+                type="button"
+                data-testid="browser-notifications-toggle"
+                onClick={() => void handleRequestBrowserNotifications()}
+                disabled={browserNotifPermission === 'denied'}
+                aria-label="Enable browser price alert notifications"
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors disabled:opacity-50 ${
+                  browserNotifPermission === 'granted'
+                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                    : 'border-zinc-300 text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900'
+                }`}
+              >
+                <Bell className="h-3.5 w-3.5" aria-hidden="true" />
+                {browserNotifPermission === 'granted'
+                  ? 'Browser Alerts: On'
+                  : browserNotifPermission === 'denied'
+                    ? 'Browser Alerts: Blocked'
+                    : 'Enable Browser Alerts'}
+              </button>
             )}
             <button
               type="button"

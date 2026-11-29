@@ -32,6 +32,15 @@ interface PortfolioSummaryWidgetProps {
   onSetAlertForSymbol: (symbol: string, livePrice?: number | null) => void;
   onAnalyzeSymbol: (symbol: string) => void;
   onHoldingsChange?: () => void;
+  onMarketQuotesUpdate?: (
+    quotes: Record<string, number>,
+    holdingsMeta: Array<{
+      symbol: string;
+      market: string;
+      livePrice: number | null;
+      change24hPercent: number | null;
+    }>
+  ) => void;
 }
 
 function formatUsd(val: number): string {
@@ -58,6 +67,7 @@ export function PortfolioSummaryWidget({
   onSetAlertForSymbol,
   onAnalyzeSymbol,
   onHoldingsChange,
+  onMarketQuotesUpdate,
 }: PortfolioSummaryWidgetProps) {
   const [range, setRange] = useState<7 | 30 | 90>(30);
   const [data, setData] = useState<PortfolioSummaryResponse | null>(null);
@@ -90,6 +100,27 @@ export function PortfolioSummaryWidget({
           `/api/portfolio/summary?range=${selectedRange}${freshParam}`
         );
         setData(res);
+        if (onMarketQuotesUpdate) {
+          const quotes: Record<string, number> = {};
+          const meta: Array<{
+            symbol: string;
+            market: string;
+            livePrice: number | null;
+            change24hPercent: number | null;
+          }> = [];
+          for (const h of res.summary.holdings) {
+            if (h.livePrice !== null && Number.isFinite(h.livePrice) && h.livePrice > 0) {
+              quotes[h.symbol.toUpperCase()] = h.livePrice;
+            }
+            meta.push({
+              symbol: h.symbol,
+              market: h.market,
+              livePrice: h.livePrice,
+              change24hPercent: h.change24hPercent,
+            });
+          }
+          onMarketQuotesUpdate(quotes, meta);
+        }
       } catch (err: any) {
         setError(err.message || 'Unable to load portfolio holdings.');
       } finally {
@@ -97,7 +128,7 @@ export function PortfolioSummaryWidget({
         setRefreshing(false);
       }
     },
-    [range]
+    [range, onMarketQuotesUpdate]
   );
 
   useEffect(() => {

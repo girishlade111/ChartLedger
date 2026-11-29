@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -42,6 +42,13 @@ import {
   reorderDashboardWidgets,
   type DashboardWidgetId,
 } from '../utils/dashboardLayout';
+import {
+  buildInstrumentSearchCatalog,
+  detectCrossedAlertsFromQuotes,
+  dispatchBrowserPriceAlertNotification,
+  type MonitoredPriceAlert,
+  type TriggeredAlertNotification,
+} from '../utils/workspaceSearchAndAlerts';
 import { NewAnalysisView } from './workspace/NewAnalysisView';
 import { ResearchChatView } from './workspace/ResearchChatView';
 import { KnowledgeBaseView, SavedPromptsView } from './workspace/KnowledgeAndPromptsView';
@@ -49,8 +56,10 @@ import { AnalysisHistoryView, WatchlistView } from './workspace/HistoryAndWatchl
 import { PortfolioSummaryWidget } from './workspace/PortfolioSummaryWidget';
 import { HoldingsValue30dSection } from './workspace/HoldingsValue30dSection';
 import { MarketSentimentWidget } from './workspace/MarketSentimentWidget';
-import { PriceAlertsView } from './workspace/PriceAlertsView';
+import { PriceAlertsView, type PriceAlertRecord } from './workspace/PriceAlertsView';
 import { AlertHistoryView } from './workspace/AlertHistoryView';
+import { GlobalWorkspaceSearch } from './workspace/GlobalWorkspaceSearch';
+import { PriceAlertToastStack } from './workspace/PriceAlertToastStack';
 import {
   AdminDashboardView,
   BillingAndWidgetsView,
@@ -93,8 +102,50 @@ export function WorkspaceShell({ onGoPublicHome }: WorkspaceShellProps) {
   const [analyzeSymbol, setAnalyzeSymbol] = useState<string | undefined>(undefined);
   const [alertDraftSymbol, setAlertDraftSymbol] = useState<string | undefined>(undefined);
   const [alertDraftPrice, setAlertDraftPrice] = useState<number | null>(null);
+  const [selectedHistoryId, setSelectedHistoryId] = useState<string | null>(null);
   const [triggeredAlertsCount, setTriggeredAlertsCount] = useState(0);
   const [holdingsVersion, setHoldingsVersion] = useState(0);
+
+  const [monitoredAlerts, setMonitoredAlerts] = useState<MonitoredPriceAlert[]>([]);
+  const [watchlistEntries, setWatchlistEntries] = useState<Array<{ symbol: string; market: string }>>([]);
+  const [holdingSearchMeta, setHoldingSearchMeta] = useState<
+    Array<{
+      symbol: string;
+      market: string;
+      livePrice: number | null;
+      change24hPercent: number | null;
+    }>
+  >([]);
+  const [alertToasts, setAlertToasts] = useState<TriggeredAlertNotification[]>([]);
+  const notifiedAlertKeysRef = useRef<Set<string>>(new Set());
+  const monitoredAlertsRef = useRef<MonitoredPriceAlert[]>([]);
+
+  useEffect(() => {
+    monitoredAlertsRef.current = monitoredAlerts;
+  }, [monitoredAlerts]);
+
+  const dismissAlertToast = useCallback((dedupeKey: string) => {
+    setAlertToasts((prev) => prev.filter((t) => t.dedupeKey !== dedupeKey));
+  }, []);
+
+  const pushTriggeredAlerts = useCallback((events: TriggeredAlertNotification[]) => {
+    if (events.length === 0) return;
+    const freshEvents: TriggeredAlertNotification[] = [];
+    for (const ev of events) {
+      if (notifiedAlertKeysRef.current.has(ev.dedupeKey)) continue;
+      notifiedAlertKeysRef.current.add(ev.dedupeKey);
+      freshEvents.push(ev);
+      dispatchBrowserPriceAlertNotification(ev);
+    }
+    if (freshEvents.length === 0) return;
+
+    setAlertToasts((prev) => [...freshEvents, ...prev].slice(0, 4));
+    for (const ev of freshEvents) {
+      setTimeout(() => {
+        setAlertToasts((prev) => prev.filter((t) => t.dedupeKey !== ev.dedupeKey));
+      }, 12_000);
+    }
+  }, []);
 
   const [widgetOrder, setWidgetOrder] = useState<DashboardWidgetId[]>(() =>
     normalizeDashboardOrder(user?.preferencesJson?.dashboardWidgetOrder)
@@ -136,30 +187,152 @@ export function WorkspaceShell({ onGoPublicHome }: WorkspaceShellProps) {
 
   const loadWorkspaceData = useCallback(async () => {
     try {
-      const [aRes, pRes, bRes, provRes, alertRes] = await Promise.all([
+      const [aRes, pRes, bRes, provRes, alertRes, watchRes] = await Promise.all([
         apiFetch<{ analyses: any[] }>('/api/analyses'),
         apiFetch<{ prompts: any[] }>('/api/prompts'),
         apiFetch('/api/billing/subscription'),
         apiFetch<{ providers: any[] }>('/api/providers'),
-        apiFetch<{ alerts: Array<{ status: string }> }>('/api/alerts').catch(() => ({
-          alerts: [],
+        apiFetch<{
+          alerts: PriceAlertRecord[];
+          newlyTriggered?: Array<{
+            id?: string;
+            symbol: string;
+            condition: 'above' | 'below';
+            targetPrice: number;
+            triggeredPrice: number;
+            note?: string;
+          }>;
+          checkedAt?: string;
+        }>('/api/alerts').catch(() => ({
+          alerts: [] as PriceAlertRecord[],
+          newlyTriggered: [],
+          checkedAt: undefined as string | undefined,
         })),
+        apiFetch<{ items: Array<{ symbol: string; market: string }> }>('/api/watchlist').catch(
+          () => ({ items: [] })
+        ),
       ]);
       setAnalyses(aRes.analyses);
       setPrompts(pRes.prompts);
       setBillingSummary(bRes);
       setProviders(provRes.providers);
+      setWatchlistEntries(watchRes.items || []);
+      setMonitoredAlerts(alertRes.alerts);
       setTriggeredAlertsCount(
         alertRes.alerts.filter((al) => al.status === 'triggered').length
       );
+      if (alertRes.newlyTriggered && alertRes.newlyTriggered.length > 0) {
+        pushTriggeredAlerts(
+          alertRes.newlyTriggered.map((item) => ({
+            dedupeKey: `${item.id || item.symbol}:${item.condition}:${item.targetPrice}`,
+            alertId: item.id || item.symbol,
+            symbol: item.symbol,
+            condition: item.condition,
+            targetPrice: item.targetPrice,
+            triggeredPrice: item.triggeredPrice,
+            note: item.note,
+            source: 'realtime_engine',
+            triggeredAt: alertRes.checkedAt || new Date().toISOString(),
+          }))
+        );
+      }
     } catch (err) {
       console.error('Workspace load error:', err);
     }
-  }, []);
+  }, [pushTriggeredAlerts]);
 
   useEffect(() => {
     void loadWorkspaceData();
   }, [loadWorkspaceData]);
+
+  // Workspace-wide background alert monitor (evaluates every 20s regardless of active tab)
+  useEffect(() => {
+    const timer = setInterval(async () => {
+      try {
+        const res = await apiFetch<{
+          alerts: PriceAlertRecord[];
+          newlyTriggered?: Array<{
+            id?: string;
+            symbol: string;
+            condition: 'above' | 'below';
+            targetPrice: number;
+            triggeredPrice: number;
+            note?: string;
+          }>;
+          checkedAt: string;
+        }>('/api/alerts');
+        setMonitoredAlerts(res.alerts);
+        setTriggeredAlertsCount(res.alerts.filter((al) => al.status === 'triggered').length);
+        if (res.newlyTriggered && res.newlyTriggered.length > 0) {
+          pushTriggeredAlerts(
+            res.newlyTriggered.map((item) => ({
+              dedupeKey: `${item.id || item.symbol}:${item.condition}:${item.targetPrice}`,
+              alertId: item.id || item.symbol,
+              symbol: item.symbol,
+              condition: item.condition,
+              targetPrice: item.targetPrice,
+              triggeredPrice: item.triggeredPrice,
+              note: item.note,
+              source: 'realtime_engine',
+              triggeredAt: res.checkedAt,
+            }))
+          );
+        }
+      } catch {
+        // Silent background poll retry on next interval
+      }
+    }, 20_000);
+    return () => clearInterval(timer);
+  }, [pushTriggeredAlerts]);
+
+  // Monitor live widget quotes (e.g., when PortfolioSummaryWidget loads or manually refreshes)
+  const handleWidgetMarketQuotes = useCallback(
+    (
+      quotes: Record<string, number>,
+      holdingsMeta: Array<{
+        symbol: string;
+        market: string;
+        livePrice: number | null;
+        change24hPercent: number | null;
+      }>
+    ) => {
+      setHoldingSearchMeta(holdingsMeta);
+
+      const crossed = detectCrossedAlertsFromQuotes({
+        alerts: monitoredAlertsRef.current,
+        quotesBySymbol: quotes,
+        notifiedKeys: notifiedAlertKeysRef.current,
+      });
+
+      if (crossed.length > 0) {
+        pushTriggeredAlerts(crossed);
+        // Sync authoritative trigger state & history log on the backend
+        void apiFetch<{ alerts: PriceAlertRecord[] }>('/api/alerts/evaluate', {
+          method: 'POST',
+        })
+          .then((res) => {
+            setMonitoredAlerts(res.alerts);
+            setTriggeredAlertsCount(res.alerts.filter((a) => a.status === 'triggered').length);
+          })
+          .catch(() => undefined);
+      }
+    },
+    [pushTriggeredAlerts]
+  );
+
+  const searchCatalog = useMemo(
+    () =>
+      buildInstrumentSearchCatalog({
+        holdings: holdingSearchMeta,
+        watchlist: watchlistEntries,
+        alerts: monitoredAlerts.map((a) => ({
+          symbol: a.symbol,
+          market: a.market,
+          livePrice: (a as PriceAlertRecord).liveQuote?.lastPrice ?? null,
+        })),
+      }),
+    [holdingSearchMeta, watchlistEntries, monitoredAlerts]
+  );
 
   const refreshKpisWidget = useCallback(async () => {
     setRefreshingKpis(true);
@@ -333,73 +506,117 @@ export function WorkspaceShell({ onGoPublicHome }: WorkspaceShellProps) {
       {/* Main Content Shell */}
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Top Bar */}
-        <header className="sticky top-0 z-20 flex items-center justify-between gap-4 border-b border-zinc-200 bg-white/95 px-5 py-3.5 backdrop-blur dark:border-zinc-800 dark:bg-[#09090B]/95">
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              aria-label="Open navigation menu"
-              onClick={() => setMobileMenuOpen(true)}
-              className="rounded-md border border-zinc-300 p-1.5 dark:border-zinc-700 lg:hidden"
-            >
-              <Menu className="h-4 w-4" />
-            </button>
-            <h1 className="font-display text-base font-semibold tracking-tight">
-              {activeNav?.label || 'Workspace'}
-            </h1>
-          </div>
-
-          <div className="flex items-center gap-3">
-            <select
-              aria-label="Select AI model"
-              value={selectedModel}
-              onChange={(e) => setSelectedModel(e.target.value)}
-              className="hidden rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 py-1.5 font-mono text-[11px] dark:border-zinc-800 dark:bg-[#111114] sm:block"
-            >
-              {providers.length > 0 ? (
-                providers.map((p) => (
-                  <option key={p.id} value={p.model}>
-                    {p.name} ({p.model})
-                  </option>
-                ))
-              ) : (
-                <option value="gemini-4-hydrogen">Google Gemini (gemini-4-hydrogen)</option>
-              )}
-            </select>
-
-            {billingSummary && (
+        <header className="sticky top-0 z-20 border-b border-zinc-200 bg-white/95 px-4 py-3 backdrop-blur dark:border-zinc-800 dark:bg-[#09090B]/95 sm:px-5">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex shrink-0 items-center gap-3">
               <button
                 type="button"
-                onClick={() => setSection('billing')}
-                className="hidden whitespace-nowrap font-mono text-[11px] tabular-nums text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-100 md:inline"
+                aria-label="Open navigation menu"
+                onClick={() => setMobileMenuOpen(true)}
+                className="rounded-md border border-zinc-300 p-1.5 dark:border-zinc-700 lg:hidden"
               >
-                {billingSummary.plan.name} · {billingSummary.usage.analysesCount}/
-                {billingSummary.plan.analysesLimit} charts
+                <Menu className="h-4 w-4" />
               </button>
-            )}
+              <h1 className="font-display text-base font-semibold tracking-tight">
+                {activeNav?.label || 'Workspace'}
+              </h1>
+            </div>
 
-            <button
-              type="button"
-              onClick={() => setSection('alerts')}
-              aria-label="Open real-time price alerts"
-              className="relative rounded-lg border border-zinc-200 p-2 text-zinc-600 hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900"
-              title="Price Alerts"
-            >
-              <Bell className="h-4 w-4" />
-              {triggeredAlertsCount > 0 && (
-                <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-emerald-600 px-1 font-mono text-[9px] font-bold text-white">
-                  {triggeredAlertsCount}
-                </span>
+            {/* Global Search Bar (Desktop) */}
+            <div className="hidden min-w-0 flex-1 justify-center px-2 md:flex">
+              <GlobalWorkspaceSearch
+                instruments={searchCatalog}
+                reports={analyses}
+                onSelectInstrument={(sym) => {
+                  setAnalyzeSymbol(sym);
+                  setSection('new-analysis');
+                }}
+                onSetAlertForInstrument={(sym, price) => {
+                  setAlertDraftSymbol(sym);
+                  setAlertDraftPrice(price ?? null);
+                  setSection('alerts');
+                }}
+                onSelectReport={(reportId) => {
+                  setSelectedHistoryId(reportId);
+                  setSection('history');
+                }}
+              />
+            </div>
+
+            <div className="flex shrink-0 items-center gap-2.5">
+              <select
+                aria-label="Select AI model"
+                value={selectedModel}
+                onChange={(e) => setSelectedModel(e.target.value)}
+                className="hidden rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 py-1.5 font-mono text-[11px] dark:border-zinc-800 dark:bg-[#111114] xl:block"
+              >
+                {providers.length > 0 ? (
+                  providers.map((p) => (
+                    <option key={p.id} value={p.model}>
+                      {p.name} ({p.model})
+                    </option>
+                  ))
+                ) : (
+                  <option value="gemini-4-hydrogen">Google Gemini (gemini-4-hydrogen)</option>
+                )}
+              </select>
+
+              {billingSummary && (
+                <button
+                  type="button"
+                  onClick={() => setSection('billing')}
+                  className="hidden whitespace-nowrap font-mono text-[11px] tabular-nums text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-100 lg:inline"
+                >
+                  {billingSummary.plan.name} · {billingSummary.usage.analysesCount}/
+                  {billingSummary.plan.analysesLimit} charts
+                </button>
               )}
-            </button>
 
-            <button
-              type="button"
-              onClick={toggleTheme}
-              aria-label="Toggle color theme"
-              className="rounded-lg border border-zinc-200 p-2 text-zinc-600 hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900"
-            >
-              {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-            </button>
+              <button
+                type="button"
+                onClick={() => setSection('alerts')}
+                aria-label="Open real-time price alerts"
+                className="relative rounded-lg border border-zinc-200 p-2 text-zinc-600 hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900"
+                title="Price Alerts"
+              >
+                <Bell className="h-4 w-4" />
+                {triggeredAlertsCount > 0 && (
+                  <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-emerald-600 px-1 font-mono text-[9px] font-bold text-white">
+                    {triggeredAlertsCount}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={toggleTheme}
+                aria-label="Toggle color theme"
+                className="rounded-lg border border-zinc-200 p-2 text-zinc-600 hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900"
+              >
+                {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+              </button>
+            </div>
+          </div>
+
+          {/* Global Search Bar (Mobile & Small Tablet) */}
+          <div className="mt-2.5 md:hidden">
+            <GlobalWorkspaceSearch
+              instruments={searchCatalog}
+              reports={analyses}
+              onSelectInstrument={(sym) => {
+                setAnalyzeSymbol(sym);
+                setSection('new-analysis');
+              }}
+              onSetAlertForInstrument={(sym, price) => {
+                setAlertDraftSymbol(sym);
+                setAlertDraftPrice(price ?? null);
+                setSection('alerts');
+              }}
+              onSelectReport={(reportId) => {
+                setSelectedHistoryId(reportId);
+                setSection('history');
+              }}
+            />
           </div>
         </header>
 
@@ -639,6 +856,7 @@ export function WorkspaceShell({ onGoPublicHome }: WorkspaceShellProps) {
                         setSection('new-analysis');
                       }}
                       onHoldingsChange={() => setHoldingsVersion((v) => v + 1)}
+                      onMarketQuotesUpdate={handleWidgetMarketQuotes}
                     />
                   );
                 } else if (widgetId === 'holdings-value-30d') {
@@ -882,6 +1100,8 @@ export function WorkspaceShell({ onGoPublicHome }: WorkspaceShellProps) {
             <AnalysisHistoryView
               analyses={analyses}
               theme={theme}
+              initialSelectedId={selectedHistoryId}
+              onClearInitialSelected={() => setSelectedHistoryId(null)}
               onRefresh={loadWorkspaceData}
               onOpenChat={handleOpenChat}
             />
@@ -924,6 +1144,8 @@ export function WorkspaceShell({ onGoPublicHome }: WorkspaceShellProps) {
                 setSection('new-analysis');
               }}
               onTriggeredCountChange={setTriggeredAlertsCount}
+              onAlertsSynced={setMonitoredAlerts}
+              onAlertsTriggered={pushTriggeredAlerts}
               onOpenAlertHistory={() => setSection('alert-history')}
               onOpenNotificationSettings={() => {
                 setSection('settings');
@@ -988,6 +1210,18 @@ export function WorkspaceShell({ onGoPublicHome }: WorkspaceShellProps) {
           {section === 'admin' && <AdminDashboardView />}
         </main>
       </div>
+
+      {/* Live Price Alert Toast Notifications */}
+      <PriceAlertToastStack
+        toasts={alertToasts}
+        onDismiss={dismissAlertToast}
+        onOpenAlerts={() => setSection('alerts')}
+        onOpenAlertHistory={() => setSection('alert-history')}
+        onAnalyzeSymbol={(sym) => {
+          setAnalyzeSymbol(sym);
+          setSection('new-analysis');
+        }}
+      />
     </div>
   );
 }

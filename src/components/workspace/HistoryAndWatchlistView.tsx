@@ -23,6 +23,8 @@ interface HistoryViewProps {
   analyses: AnalysisRecord[];
   favoritesOnly?: boolean;
   theme: 'dark' | 'light';
+  initialSelectedId?: string | null;
+  onClearInitialSelected?: () => void;
   onRefresh: () => Promise<void>;
   onOpenChat: (analysisId: string, prompt?: string) => void;
 }
@@ -31,6 +33,8 @@ export function AnalysisHistoryView({
   analyses,
   favoritesOnly = false,
   theme,
+  initialSelectedId,
+  onClearInitialSelected,
   onRefresh,
   onOpenChat,
 }: HistoryViewProps) {
@@ -40,6 +44,16 @@ export function AnalysisHistoryView({
   const [selected, setSelected] = useState<AnalysisRecord | null>(null);
   const [compareIds, setCompareIds] = useState<string[]>([]);
   const [showCompare, setShowCompare] = useState(false);
+
+  useEffect(() => {
+    if (!initialSelectedId) return;
+    const found = analyses.find((a) => a.id === initialSelectedId);
+    if (found) {
+      setSelected(found);
+      setShowCompare(false);
+    }
+    onClearInitialSelected?.();
+  }, [initialSelectedId, analyses, onClearInitialSelected]);
 
   const filtered = analyses.filter((a) => {
     if (favoritesOnly && !a.isFavorite) return false;
