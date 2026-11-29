@@ -217,6 +217,57 @@ export function buildWorkspaceKpisCsv(input: WorkspaceKpisCsvInput): string {
   return buildCsvString(headers, rows);
 }
 
+export interface AnalysisIndicatorCsvInput {
+  title?: string;
+  symbol?: string | null;
+  market?: string | null;
+  timeframe?: string | null;
+  generatedAt?: string;
+  marketBias?: string | null;
+  technicalIndicators: Array<{
+    name: string;
+    value: string | number | null;
+    available: boolean;
+    sourceType: string;
+    interpretation: string;
+    evidenceReferences?: string[];
+  }>;
+}
+
+export function buildAnalysisIndicatorsCsv(input: AnalysisIndicatorCsvInput): string {
+  const headers = [
+    'Report Title',
+    'Symbol',
+    'Market',
+    'Timeframe',
+    'Generated At (UTC)',
+    'Market Bias',
+    'Indicator Name',
+    'Value',
+    'Available',
+    'Source Type',
+    'Interpretation',
+    'Evidence References',
+  ];
+
+  const rows: Array<Array<unknown>> = input.technicalIndicators.map((ind) => [
+    input.title || 'Chart Research Report',
+    input.symbol || 'Unspecified',
+    input.market || 'Financial Market',
+    input.timeframe || 'Unspecified',
+    input.generatedAt || '',
+    input.marketBias || 'neutral',
+    ind.name,
+    ind.available && ind.value !== null ? ind.value : 'Unavailable',
+    ind.available,
+    ind.sourceType.replace(/_/g, ' '),
+    ind.interpretation,
+    (ind.evidenceReferences || []).join('; '),
+  ]);
+
+  return buildCsvString(headers, rows);
+}
+
 export function triggerCsvDownload(csvContent: string, filename: string): void {
   const safeName = filename.endsWith('.csv') ? filename : `${filename}.csv`;
   const blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' });

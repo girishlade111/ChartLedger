@@ -17,6 +17,7 @@ import type { AnalysisResult } from '../utils/analysisSchema';
 import type { OhlcvCandle } from '../utils/indicators';
 import { CandlestickChart } from './CandlestickChart';
 import { apiFetch, getAuthToken } from '../lib/api';
+import { buildAnalysisIndicatorsCsv, triggerCsvDownload } from '../utils/csvExport';
 
 interface AnalysisResultViewProps {
   recordId: string;
@@ -57,6 +58,7 @@ export function AnalysisResultView({
   const [includeImageInShare, setIncludeImageInShare] = useState(false);
   const [editingTitle, setEditingTitle] = useState(false);
   const [draftTitle, setDraftTitle] = useState(title);
+  const [exportedIndicatorsCsv, setExportedIndicatorsCsv] = useState(false);
 
   const bias = result.summary.marketBias;
   const BiasIcon =
@@ -146,6 +148,26 @@ export function AnalysisResultView({
     a.download = `chartledger-${recordId.slice(0, 8)}.md`;
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  const handleDownloadIndicatorsCsv = () => {
+    if (result.technicalIndicators.length === 0) return;
+    const csv = buildAnalysisIndicatorsCsv({
+      title,
+      symbol: result.chart.symbol,
+      market: result.chart.market,
+      timeframe: result.chart.timeframe,
+      generatedAt: result.generatedAt,
+      marketBias: result.summary.marketBias,
+      technicalIndicators: result.technicalIndicators,
+    });
+    const safeSymbol = (result.chart.symbol || recordId.slice(0, 8))
+      .replace(/[^a-zA-Z0-9_-]+/g, '_')
+      .toLowerCase();
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    triggerCsvDownload(csv, `chartledger-indicators-${safeSymbol}-${dateStamp}.csv`);
+    setExportedIndicatorsCsv(true);
+    setTimeout(() => setExportedIndicatorsCsv(false), 2500);
   };
 
   const handleCreateShare = async () => {
@@ -299,6 +321,16 @@ export function AnalysisResultView({
           </button>
           <button
             type="button"
+            data-testid="header-export-indicators-csv-btn"
+            onClick={handleDownloadIndicatorsCsv}
+            disabled={result.technicalIndicators.length === 0}
+            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-zinc-200 bg-white px-3 py-2 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-800 dark:bg-[#111114] dark:text-zinc-300 dark:hover:bg-zinc-900"
+          >
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            Indicators CSV
+          </button>
+          <button
+            type="button"
             onClick={() => window.print()}
             aria-label="Print report"
             className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-zinc-200 bg-white px-3 py-2 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-50 dark:border-zinc-800 dark:bg-[#111114] dark:text-zinc-300 dark:hover:bg-zinc-900"
@@ -399,6 +431,7 @@ export function AnalysisResultView({
                 height={340}
                 supportLevel={supportLevel}
                 resistanceLevel={resistanceLevel}
+                storageKey={`chartledger:trendlines:${recordId}`}
               />
             </div>
           )}
@@ -495,9 +528,26 @@ export function AnalysisResultView({
         </section>
 
         <section className="rounded-lg border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-[#111114]">
-          <h3 className="mb-3 font-display text-base font-semibold text-zinc-950 dark:text-zinc-50">
-            Technical Indicators
-          </h3>
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <h3 className="font-display text-base font-semibold text-zinc-950 dark:text-zinc-50">
+              Technical Indicators
+            </h3>
+            <button
+              type="button"
+              data-testid="export-indicators-csv-btn"
+              onClick={handleDownloadIndicatorsCsv}
+              disabled={result.technicalIndicators.length === 0}
+              aria-label="Export technical indicators as CSV"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-700 dark:bg-[#18181B] dark:text-zinc-200 dark:hover:bg-zinc-800"
+            >
+              {exportedIndicatorsCsv ? (
+                <Check className="h-3.5 w-3.5 text-emerald-500" aria-hidden="true" />
+              ) : (
+                <Download className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              {exportedIndicatorsCsv ? 'CSV Exported' : 'Export CSV'}
+            </button>
+          </div>
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
               <thead>
