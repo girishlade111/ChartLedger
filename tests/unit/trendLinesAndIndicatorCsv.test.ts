@@ -142,3 +142,95 @@ test('buildAnalysisIndicatorsCsv formats financial indicator data and mitigates 
   assert.ok(lines[3].includes(',Unavailable,false,unavailable,'));
   assert.ok(lines[3].includes(`"'=CMD(""evil"") not available on screenshot"`));
 });
+
+test('computeRsiSeries calculates accurate Wilder RSI(14) values aligned to candle timestamps', async () => {
+  const { computeRsiSeries } = await import('../../src/utils/chartAnnotations');
+
+  // Insufficient history (< 15 candles) returns empty series cleanly
+  const tooShort = computeRsiSeries(SAMPLE_CANDLES, 14);
+  assert.equal(tooShort.points.length, 0);
+  assert.equal(tooShort.latestValue, null);
+  assert.equal(tooShort.zone, null);
+
+  // Strong uptrend produces high overbought RSI aligned with candle timestamps
+  const uptrendCandles: OhlcvCandle[] = Array.from({ length: 40 }, (_, i) => ({
+    time: 1700000000 + i * 14400,
+    open: 100 + i * 2,
+    high: 102 + i * 2,
+    low: 99 + i * 2,
+    close: 101 + i * 2.5,
+    volume: 1000 + i * 20,
+  }));
+  const upRsi = computeRsiSeries(uptrendCandles, 14);
+  assert.equal(upRsi.points.length, 40 - 14);
+  assert.equal(upRsi.points[0].time, uptrendCandles[14].time);
+  assert.equal(upRsi.points[upRsi.points.length - 1].time, uptrendCandles[39].time);
+  assert.ok(upRsi.latestValue !== null && upRsi.latestValue >= 70);
+  assert.equal(upRsi.zone, 'overbought');
+
+  // Strong downtrend produces low oversold RSI
+  const downtrendCandles: OhlcvCandle[] = Array.from({ length: 40 }, (_, i) => ({
+    time: 1700000000 + i * 14400,
+    open: 300 - i * 3,
+    high: 301 - i * 3,
+    low: 296 - i * 3,
+    close: 297 - i * 3,
+    volume: 1000,
+  }));
+  const downRsi = computeRsiSeries(downtrendCandles, 14);
+  assert.ok(downRsi.latestValue !== null && downRsi.latestValue <= 30);
+  assert.equal(downRsi.zone, 'oversold');
+});
+
+test('chartAnnotations persists trend lines and time-anchored text notes together with v1 fallback', async () => {
+  const {
+    computeNoteScreenAnchor,
+    formatChartNoteTime,
+    parseChartAnnotationsPayload,
+    sanitizeNoteText,
+    serializeChartAnnotationsPayload,
+  } = await import('../../src/utils/chartAnnotations');
+
+  assert.equal(sanitizeNoteText('  Breakout   retest  \n level  '), 'Breakout retest level');
+  assert.match(formatChartNoteTime(1700000000), /Nov 14/);
+
+  const sampleLine: ChartTrendLine = {
+    id: 'tl_a',
+    start: { time: 1700000000, price: 61000 },
+    end: { time: 1700043200, price: 64500 },
+    color: '#10B981',
+    createdAt: '2026-11-29T08:00:00.000Z',
+  };
+  const sampleNote = {
+    id: 'cn_1',
+    time: 1700014400,
+    price: 62200,
+    text: 'Key demand retest',
+    color: '#F59E0B',
+    createdAt: '2026-11-29T08:01:00.000Z',
+  };
+
+  // Screen anchor projection
+  const anchor = computeNoteScreenAnchor(sampleNote, () => ({ x: 220, y: 140 }));
+  assert.ok(anchor);
+  assert.equal(anchor.x, 220);
+  assert.equal(anchor.y, 140);
+  assert.equal(anchor.text, 'Key demand retest');
+
+  // Round-trip unified v2 serialization
+  const rawV2 = serializeChartAnnotationsPayload([sampleLine], [sampleNote]);
+  assert.ok(rawV2);
+  const parsedV2 = parseChartAnnotationsPayload(rawV2);
+  assert.equal(parsedV2.trendLines.length, 1);
+  assert.equal(parsedV2.notes.length, 1);
+  assert.equal(parsedV2.trendLines[0].id, 'tl_a');
+  assert.equal(parsedV2.notes[0].text, 'Key demand retest');
+
+  // Backwards compatibility with legacy v1 array payload
+  const parsedLegacyV1 = parseChartAnnotationsPayload(JSON.stringify([sampleLine]));
+  assert.equal(parsedLegacyV1.trendLines.length, 1);
+  assert.equal(parsedLegacyV1.notes.length, 0);
+
+  // Empty annotations serialize to null (clears localStorage key)
+  assert.equal(serializeChartAnnotationsPayload([], []), null);
+});

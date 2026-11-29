@@ -4,10 +4,11 @@ import {
   ColorType,
   createChart,
   HistogramSeries,
+  LineSeries,
   type IChartApi,
   type ISeriesApi,
 } from 'lightweight-charts';
-import { Pencil, Trash2, Undo2, X } from 'lucide-react';
+import { Activity, MessageSquarePlus, Pencil, Trash2, Undo2, X } from 'lucide-react';
 import type { OhlcvCandle } from '../utils/indicators';
 import {
   computeTrendLineMetrics,
@@ -16,14 +17,25 @@ import {
   findNearestCandleIndex,
   formatTrendLinePrice,
   formatTrendLineSummary,
-  loadSavedTrendLines,
   resolveTimeFromLogicalIndex,
-  saveTrendLines,
   TREND_LINE_COLORS,
   type ChartTrendLine,
   type TrendLinePoint,
   type TrendLineScreenSegment,
 } from '../utils/trendLines';
+import {
+  computeNoteScreenAnchor,
+  computeRsiSeries,
+  createChartNoteId,
+  formatChartNoteTime,
+  loadChartAnnotations,
+  sanitizeNoteText,
+  saveChartAnnotations,
+  type ChartNoteScreenAnchor,
+  type ChartTextNote,
+} from '../utils/chartAnnotations';
+
+type InteractionMode = 'pan' | 'trendline' | 'note';
 
 interface CandlestickChartProps {
   candles: OhlcvCandle[];
@@ -33,6 +45,9 @@ interface CandlestickChartProps {
   resistanceLevel?: number | null;
   storageKey?: string;
   enableDrawing?: boolean;
+  enableRsiOverlay?: boolean;
+  defaultShowRsi?: boolean;
+  rsiPeriod?: number;
 }
 
 export function CandlestickChart({
@@ -43,39 +58,77 @@ export function CandlestickChart({
   resistanceLevel,
   storageKey,
   enableDrawing = true,
+  enableRsiOverlay = true,
+  defaultShowRsi = false,
+  rsiPeriod = 14,
 }: CandlestickChartProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const candleSeriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
+  const volumeSeriesRef = useRef<ISeriesApi<'Histogram'> | null>(null);
+  const rsiSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
   const candlesRef = useRef<OhlcvCandle[]>(candles);
   candlesRef.current = candles;
+  const noteInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [drawMode, setDrawMode] = useState(false);
+  const initialAnnotations = useMemo(() => loadChartAnnotations(storageKey), [storageKey]);
+
+  const [interactionMode, setInteractionMode] = useState<InteractionMode>('pan');
+  const [showRsi, setShowRsi] = useState<boolean>(defaultShowRsi);
   const [activeColor, setActiveColor] = useState<string>(TREND_LINE_COLORS[0].hex);
-  const [trendLines, setTrendLines] = useState<ChartTrendLine[]>(() =>
-    loadSavedTrendLines(storageKey)
-  );
+  const [trendLines, setTrendLines] = useState<ChartTrendLine[]>(initialAnnotations.trendLines);
+  const [notes, setNotes] = useState<ChartTextNote[]>(initialAnnotations.notes);
   const [selectedLineId, setSelectedLineId] = useState<string | null>(null);
+  const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
   const [draftStart, setDraftStart] = useState<TrendLinePoint | null>(null);
   const [hoverPoint, setHoverPoint] = useState<TrendLinePoint | null>(null);
+  const [pendingNoteAnchor, setPendingNoteAnchor] = useState<{
+    point: TrendLinePoint;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [draftNoteText, setDraftNoteText] = useState('');
   const [chartSize, setChartSize] = useState<{ width: number; height: number }>({
     width: 640,
     height,
   });
+  const [chartReadyTick, setChartReadyTick] = useState(0);
   const [viewportTick, setViewportTick] = useState(0);
 
-  // Reload saved trend lines when storageKey changes (e.g., switching reports)
+  const drawMode = interactionMode === 'trendline';
+  const noteMode = interactionMode === 'note';
+
+  const rsiData = useMemo(() => computeRsiSeries(candles, rsiPeriod), [candles, rsiPeriod]);
+  const rsiAvailable = rsiData.points.length > 0;
+  const activeHeight = showRsi && rsiAvailable ? Math.max(height, 390) : height;
+
+  // Reload saved trend lines + text notes when storageKey changes
   useEffect(() => {
-    setTrendLines(loadSavedTrendLines(storageKey));
+    const loaded = loadChartAnnotations(storageKey);
+    setTrendLines(loaded.trendLines);
+    setNotes(loaded.notes);
     setSelectedLineId(null);
+    setSelectedNoteId(null);
     setDraftStart(null);
     setHoverPoint(null);
+    setPendingNoteAnchor(null);
+    setDraftNoteText('');
   }, [storageKey]);
 
-  // Persist trend lines whenever they change
+  // Persist trend lines and text notes together whenever either changes
   useEffect(() => {
-    saveTrendLines(storageKey, trendLines);
-  }, [storageKey, trendLines]);
+    saveChartAnnotations(storageKey, trendLines, notes);
+  }, [storageKey, trendLines, notes]);
+
+  // Auto-focus inline note composer input when placed
+  useEffect(() => {
+    if (pendingNoteAnchor) {
+      const raf = window.requestAnimationFrame(() => {
+        noteInputRef.current?.focus();
+      });
+      return () => window.cancelAnimationFrame(raf);
+    }
+  }, [pendingNoteAnchor]);
 
   // Mount lightweight-charts instance
   useEffect(() => {
@@ -84,10 +137,10 @@ export function CandlestickChart({
 
     const isDark = theme === 'dark';
     const initialWidth = el.clientWidth || 640;
-    setChartSize({ width: initialWidth, height });
+    setChartSize({ width: initialWidth, height: activeHeight });
 
     const chart = createChart(el, {
-      height,
+      height: activeHeight,
       width: initialWidth,
       layout: {
         background: { type: ColorType.Solid, color: isDark ? '#111114' : '#FFFFFF' },
@@ -172,6 +225,9 @@ export function CandlestickChart({
     chart.timeScale().fitContent();
     chartRef.current = chart;
     candleSeriesRef.current = candleSeries;
+    volumeSeriesRef.current = volumeSeries;
+    rsiSeriesRef.current = null;
+    setChartReadyTick((t) => t + 1);
 
     const triggerOverlaySync = () => {
       setViewportTick((t) => t + 1);
@@ -180,13 +236,12 @@ export function CandlestickChart({
     chart.timeScale().subscribeVisibleLogicalRangeChange(triggerOverlaySync);
     chart.timeScale().subscribeVisibleTimeRangeChange(triggerOverlaySync);
 
-    // Trigger an initial sync once layout settles
     const rafId = window.requestAnimationFrame(triggerOverlaySync);
 
     const observer = new ResizeObserver(() => {
       if (el.clientWidth > 0) {
         chart.applyOptions({ width: el.clientWidth });
-        setChartSize({ width: el.clientWidth, height });
+        setChartSize((prev) => ({ width: el.clientWidth, height: prev.height }));
         triggerOverlaySync();
       }
     });
@@ -199,11 +254,105 @@ export function CandlestickChart({
       chart.timeScale().unsubscribeVisibleTimeRangeChange(triggerOverlaySync);
       chartRef.current = null;
       candleSeriesRef.current = null;
+      volumeSeriesRef.current = null;
+      rsiSeriesRef.current = null;
       chart.remove();
     };
   }, [candles, theme, height, supportLevel, resistanceLevel]);
 
-  // Keyboard shortcuts: Escape cancels draft/draw mode, Delete/Backspace deletes selected trend line
+  // Dynamically toggle RSI(14) LineSeries overlay & scale margins without losing zoom/pan state
+  useEffect(() => {
+    const chart = chartRef.current;
+    const candleSeries = candleSeriesRef.current;
+    const volumeSeries = volumeSeriesRef.current;
+    if (!chart || !candleSeries || !volumeSeries) return;
+
+    const targetHeight = showRsi && rsiAvailable ? Math.max(height, 390) : height;
+    chart.applyOptions({ height: targetHeight });
+    setChartSize((prev) => ({ ...prev, height: targetHeight }));
+
+    // Remove existing RSI series before updating
+    if (rsiSeriesRef.current) {
+      try {
+        chart.removeSeries(rsiSeriesRef.current);
+      } catch {
+        // Ignore if already removed
+      }
+      rsiSeriesRef.current = null;
+    }
+
+    if (enableRsiOverlay && showRsi && rsiAvailable) {
+      // Reserve lower ~24% of chart height cleanly for the RSI(14) oscillator pane
+      candleSeries.priceScale().applyOptions({
+        scaleMargins: { top: 0.06, bottom: 0.34 },
+      });
+      volumeSeries.priceScale().applyOptions({
+        scaleMargins: { top: 0.67, bottom: 0.25 },
+      });
+
+      const rsiSeries = chart.addSeries(LineSeries, {
+        color: '#A855F7',
+        lineWidth: 2,
+        priceScaleId: 'rsi',
+        lastValueVisible: true,
+        priceLineVisible: false,
+        crosshairMarkerRadius: 3.5,
+        priceFormat: {
+          type: 'price',
+          precision: 2,
+          minMove: 0.01,
+        },
+        autoscaleInfoProvider: () => ({
+          priceRange: { minValue: 0, maxValue: 100 },
+        }),
+      });
+
+      chart.priceScale('rsi').applyOptions({
+        visible: false,
+        scaleMargins: { top: 0.77, bottom: 0.03 },
+      });
+
+      rsiSeries.setData(
+        rsiData.points.map((pt) => ({
+          time: pt.time as any,
+          value: pt.value,
+        }))
+      );
+
+      rsiSeries.createPriceLine({
+        price: 70,
+        color: 'rgba(239, 68, 68, 0.55)',
+        lineWidth: 1,
+        lineStyle: 2,
+        axisLabelVisible: false,
+        title: '70',
+      });
+      rsiSeries.createPriceLine({
+        price: 30,
+        color: 'rgba(34, 197, 94, 0.55)',
+        lineWidth: 1,
+        lineStyle: 2,
+        axisLabelVisible: false,
+        title: '30',
+      });
+
+      rsiSeriesRef.current = rsiSeries;
+    } else {
+      candleSeries.priceScale().applyOptions({
+        scaleMargins: { top: 0.08, bottom: 0.2 },
+      });
+      volumeSeries.priceScale().applyOptions({
+        scaleMargins: { top: 0.82, bottom: 0 },
+      });
+    }
+
+    const rafId = window.requestAnimationFrame(() => {
+      setViewportTick((t) => t + 1);
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [enableRsiOverlay, showRsi, rsiAvailable, rsiData, height, chartReadyTick]);
+
+  // Keyboard shortcuts: Escape cancels draft/mode, Delete/Backspace deletes selected annotation
   useEffect(() => {
     if (!enableDrawing) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -211,24 +360,34 @@ export function CandlestickChart({
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
 
       if (e.key === 'Escape') {
-        if (draftStart) {
+        if (pendingNoteAnchor) {
+          setPendingNoteAnchor(null);
+          setDraftNoteText('');
+        } else if (draftStart) {
           setDraftStart(null);
           setHoverPoint(null);
-        } else if (drawMode) {
-          setDrawMode(false);
-        } else if (selectedLineId) {
+        } else if (interactionMode !== 'pan') {
+          setInteractionMode('pan');
+        } else if (selectedLineId || selectedNoteId) {
           setSelectedLineId(null);
+          setSelectedNoteId(null);
         }
-      } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedLineId) {
-        e.preventDefault();
-        setTrendLines((prev) => prev.filter((l) => l.id !== selectedLineId));
-        setSelectedLineId(null);
+      } else if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (selectedLineId) {
+          e.preventDefault();
+          setTrendLines((prev) => prev.filter((l) => l.id !== selectedLineId));
+          setSelectedLineId(null);
+        } else if (selectedNoteId) {
+          e.preventDefault();
+          setNotes((prev) => prev.filter((n) => n.id !== selectedNoteId));
+          setSelectedNoteId(null);
+        }
       }
     };
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [enableDrawing, draftStart, drawMode, selectedLineId]);
+  }, [enableDrawing, pendingNoteAnchor, draftStart, interactionMode, selectedLineId, selectedNoteId]);
 
   const projectPoint = useCallback((point: TrendLinePoint): { x: number; y: number } | null => {
     const chart = chartRef.current;
@@ -283,6 +442,17 @@ export function CandlestickChart({
     return out;
   }, [trendLines, projectPoint, viewportTick, chartSize]);
 
+  const renderedNotes = useMemo<ChartNoteScreenAnchor[]>(() => {
+    void viewportTick;
+    void chartSize;
+    const out: ChartNoteScreenAnchor[] = [];
+    for (const note of notes) {
+      const anchor = computeNoteScreenAnchor(note, projectPoint);
+      if (anchor) out.push(anchor);
+    }
+    return out;
+  }, [notes, projectPoint, viewportTick, chartSize]);
+
   const previewSegment = useMemo(() => {
     void viewportTick;
     void chartSize;
@@ -314,28 +484,40 @@ export function CandlestickChart({
   };
 
   const handleOverlayClick = (e: React.MouseEvent<SVGSVGElement>) => {
-    if (!drawMode) return;
+    if (interactionMode === 'pan') return;
     const coords = getLocalCoords(e);
     if (!coords) return;
     const pt = pixelToPoint(coords.x, coords.y);
     if (!pt) return;
 
-    if (!draftStart) {
-      setDraftStart(pt);
-      setHoverPoint(pt);
+    if (drawMode) {
+      if (!draftStart) {
+        setDraftStart(pt);
+        setHoverPoint(pt);
+        setSelectedLineId(null);
+        setSelectedNoteId(null);
+      } else {
+        const newLine: ChartTrendLine = {
+          id: createTrendLineId(),
+          start: draftStart,
+          end: pt,
+          color: activeColor,
+          createdAt: new Date().toISOString(),
+        };
+        setTrendLines((prev) => [...prev, newLine]);
+        setSelectedLineId(newLine.id);
+        setSelectedNoteId(null);
+        setDraftStart(null);
+        setHoverPoint(null);
+      }
+      return;
+    }
+
+    if (noteMode) {
       setSelectedLineId(null);
-    } else {
-      const newLine: ChartTrendLine = {
-        id: createTrendLineId(),
-        start: draftStart,
-        end: pt,
-        color: activeColor,
-        createdAt: new Date().toISOString(),
-      };
-      setTrendLines((prev) => [...prev, newLine]);
-      setSelectedLineId(newLine.id);
-      setDraftStart(null);
-      setHoverPoint(null);
+      setSelectedNoteId(null);
+      setPendingNoteAnchor({ point: pt, x: coords.x, y: coords.y });
+      setDraftNoteText('');
     }
   };
 
@@ -349,36 +531,90 @@ export function CandlestickChart({
     }
   };
 
+  const handleSaveNote = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pendingNoteAnchor) return;
+    const cleaned = sanitizeNoteText(draftNoteText);
+    if (!cleaned) return;
+
+    const newNote: ChartTextNote = {
+      id: createChartNoteId(),
+      time: pendingNoteAnchor.point.time,
+      price: pendingNoteAnchor.point.price,
+      text: cleaned,
+      color: activeColor,
+      createdAt: new Date().toISOString(),
+    };
+
+    setNotes((prev) => [...prev, newNote]);
+    setSelectedNoteId(newNote.id);
+    setSelectedLineId(null);
+    setPendingNoteAnchor(null);
+    setDraftNoteText('');
+    setInteractionMode('pan');
+  };
+
+  const handleToggleMode = (target: 'trendline' | 'note') => {
+    setDraftStart(null);
+    setHoverPoint(null);
+    setPendingNoteAnchor(null);
+    setDraftNoteText('');
+    setInteractionMode((prev) => (prev === target ? 'pan' : target));
+  };
+
   const handleColorSelect = (hex: string) => {
     setActiveColor(hex);
-    if (!drawMode && selectedLineId) {
-      setTrendLines((prev) =>
-        prev.map((l) => (l.id === selectedLineId ? { ...l, color: hex } : l))
-      );
+    if (interactionMode === 'pan') {
+      if (selectedLineId) {
+        setTrendLines((prev) =>
+          prev.map((l) => (l.id === selectedLineId ? { ...l, color: hex } : l))
+        );
+      } else if (selectedNoteId) {
+        setNotes((prev) =>
+          prev.map((n) => (n.id === selectedNoteId ? { ...n, color: hex } : n))
+        );
+      }
     }
   };
 
   const handleUndo = () => {
+    if (pendingNoteAnchor) {
+      setPendingNoteAnchor(null);
+      setDraftNoteText('');
+      return;
+    }
     if (draftStart) {
       setDraftStart(null);
       setHoverPoint(null);
       return;
     }
-    setTrendLines((prev) => {
-      if (prev.length === 0) return prev;
-      const removed = prev[prev.length - 1];
-      if (removed.id === selectedLineId) {
-        setSelectedLineId(null);
-      }
-      return prev.slice(0, -1);
-    });
+
+    const lastLine = trendLines[trendLines.length - 1];
+    const lastNote = notes[notes.length - 1];
+    if (!lastLine && !lastNote) return;
+
+    const removeNote =
+      Boolean(lastNote) &&
+      (!lastLine || (lastNote.createdAt || '') >= (lastLine.createdAt || ''));
+
+    if (removeNote && lastNote) {
+      setNotes((prev) => prev.slice(0, -1));
+      if (selectedNoteId === lastNote.id) setSelectedNoteId(null);
+    } else if (lastLine) {
+      setTrendLines((prev) => prev.slice(0, -1));
+      if (selectedLineId === lastLine.id) setSelectedLineId(null);
+    }
   };
 
   const handleClearAll = () => {
     setTrendLines([]);
+    setNotes([]);
     setSelectedLineId(null);
+    setSelectedNoteId(null);
     setDraftStart(null);
     setHoverPoint(null);
+    setPendingNoteAnchor(null);
+    setDraftNoteText('');
   };
 
   const handleRemoveLine = (id: string) => {
@@ -388,73 +624,136 @@ export function CandlestickChart({
     }
   };
 
+  const handleRemoveNote = (id: string) => {
+    setNotes((prev) => prev.filter((n) => n.id !== id));
+    if (selectedNoteId === id) {
+      setSelectedNoteId(null);
+    }
+  };
+
   const previewMetrics =
     draftStart && hoverPoint ? computeTrendLineMetrics(draftStart, hoverPoint) : null;
+
+  const totalAnnotations = trendLines.length + notes.length;
+  const countParts: string[] = [];
+  if (trendLines.length > 0) {
+    countParts.push(`${trendLines.length} ${trendLines.length === 1 ? 'line' : 'lines'}`);
+  }
+  if (notes.length > 0) {
+    countParts.push(`${notes.length} ${notes.length === 1 ? 'note' : 'notes'}`);
+  }
+
+  const showToolbar = enableDrawing || enableRsiOverlay;
+
+  // Clamp note composer popover safely inside the chart bounds
+  const composerLeft = pendingNoteAnchor
+    ? Math.max(12, Math.min(pendingNoteAnchor.x - 120, Math.max(12, chartSize.width - 276)))
+    : 12;
+  const composerTop = pendingNoteAnchor
+    ? Math.max(12, Math.min(pendingNoteAnchor.y + 14, Math.max(12, chartSize.height - 134)))
+    : 12;
 
   return (
     <div
       data-testid="candlestick-chart-wrapper"
       data-trendline-count={trendLines.length}
+      data-note-count={notes.length}
+      data-rsi-enabled={showRsi && rsiAvailable ? 'true' : 'false'}
       className="w-full overflow-hidden rounded-lg border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-[#111114]"
     >
-      {/* Interactive Trend Line Drawing Toolbar */}
-      {enableDrawing && (
+      {/* Interactive Technical Analysis Toolbar */}
+      {showToolbar && (
         <div
           data-testid="trendline-toolbar"
           className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 bg-zinc-50/80 px-3 py-2 text-xs dark:border-zinc-800 dark:bg-[#0D0D10]"
         >
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              data-testid="trendline-draw-toggle"
-              aria-pressed={drawMode}
-              onClick={() => {
-                setDrawMode((prev) => {
-                  const next = !prev;
-                  if (!next) {
-                    setDraftStart(null);
-                    setHoverPoint(null);
-                  }
-                  return next;
-                });
-              }}
-              className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
-                drawMode
-                  ? 'border-emerald-500 bg-emerald-600 text-white hover:bg-emerald-500'
-                  : 'border-zinc-300 bg-white text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-[#18181B] dark:text-zinc-200 dark:hover:bg-zinc-800'
-              }`}
-            >
-              <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-              {drawMode ? 'Drawing Trend Line' : 'Draw Trend Line'}
-            </button>
+            {enableDrawing && (
+              <>
+                <button
+                  type="button"
+                  data-testid="trendline-draw-toggle"
+                  aria-pressed={drawMode}
+                  onClick={() => handleToggleMode('trendline')}
+                  className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
+                    drawMode
+                      ? 'border-emerald-500 bg-emerald-600 text-white hover:bg-emerald-500'
+                      : 'border-zinc-300 bg-white text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-[#18181B] dark:text-zinc-200 dark:hover:bg-zinc-800'
+                  }`}
+                >
+                  <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                  {drawMode ? 'Drawing Line' : 'Draw Trend Line'}
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="note-mode-toggle"
+                  aria-pressed={noteMode}
+                  onClick={() => handleToggleMode('note')}
+                  className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
+                    noteMode
+                      ? 'border-emerald-500 bg-emerald-600 text-white hover:bg-emerald-500'
+                      : 'border-zinc-300 bg-white text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-[#18181B] dark:text-zinc-200 dark:hover:bg-zinc-800'
+                  }`}
+                >
+                  <MessageSquarePlus className="h-3.5 w-3.5" aria-hidden="true" />
+                  {noteMode ? 'Placing Note' : 'Add Note'}
+                </button>
+              </>
+            )}
+
+            {enableRsiOverlay && (
+              <button
+                type="button"
+                data-testid="rsi-overlay-toggle"
+                aria-pressed={showRsi && rsiAvailable}
+                disabled={!rsiAvailable}
+                title={
+                  rsiAvailable
+                    ? `Toggle Relative Strength Index (${rsiPeriod}) overlay`
+                    : `Requires at least ${rsiPeriod + 1} candles for RSI(${rsiPeriod})`
+                }
+                onClick={() => setShowRsi((prev) => !prev)}
+                className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                  showRsi && rsiAvailable
+                    ? 'border-purple-500 bg-purple-600 text-white hover:bg-purple-500'
+                    : 'border-zinc-300 bg-white text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-[#18181B] dark:text-zinc-200 dark:hover:bg-zinc-800'
+                }`}
+              >
+                <Activity className="h-3.5 w-3.5" aria-hidden="true" />
+                RSI ({rsiPeriod})
+              </button>
+            )}
 
             {/* Color Swatches */}
-            <div className="flex items-center gap-1" role="group" aria-label="Trend line colors">
-              {TREND_LINE_COLORS.map((color) => {
-                const isActive = activeColor === color.hex;
-                return (
-                  <button
-                    key={color.id}
-                    type="button"
-                    data-testid={`trendline-color-${color.id}`}
-                    aria-label={`Trend line color: ${color.name}`}
-                    aria-pressed={isActive}
-                    title={color.name}
-                    onClick={() => handleColorSelect(color.hex)}
-                    className={`flex h-5 w-5 items-center justify-center rounded-full border transition-transform ${
-                      isActive
-                        ? 'scale-110 border-zinc-950 ring-1 ring-zinc-950 dark:border-white dark:ring-white'
-                        : 'border-transparent opacity-80 hover:opacity-100'
-                    }`}
-                  >
-                    <span
-                      className="h-3.5 w-3.5 rounded-full"
-                      style={{ backgroundColor: color.hex }}
-                    />
-                  </button>
-                );
-              })}
-            </div>
+            {enableDrawing && (
+              <div className="flex items-center gap-1" role="group" aria-label="Annotation colors">
+                {TREND_LINE_COLORS.map((color) => {
+                  const isActive = activeColor === color.hex;
+                  return (
+                    <button
+                      key={color.id}
+                      type="button"
+                      data-testid={`trendline-color-${color.id}`}
+                      aria-label={`Trend line color: ${color.name}`}
+                      aria-pressed={isActive}
+                      title={color.name}
+                      onClick={() => handleColorSelect(color.hex)}
+                      className={`flex h-5 w-5 items-center justify-center rounded-full border transition-transform ${
+                        isActive
+                          ? 'scale-110 border-zinc-950 ring-1 ring-zinc-950 dark:border-white dark:ring-white'
+                          : 'border-transparent opacity-80 hover:opacity-100'
+                      }`}
+                    >
+                      <span
+                        className="h-3.5 w-3.5 rounded-full"
+                        style={{ backgroundColor: color.hex }}
+                      />
+                    </button>
+                  );
+                })}
+              </div>
+            )}
 
             {drawMode && (
               <span
@@ -466,53 +765,93 @@ export function CandlestickChart({
                   : 'Click start point on chart'}
               </span>
             )}
-          </div>
-
-          <div className="flex items-center gap-1.5">
-            {trendLines.length > 0 && (
+            {noteMode && (
               <span
-                data-testid="trendline-count-label"
-                className="mr-1 font-mono text-[11px] text-zinc-500 dark:text-zinc-400"
+                data-testid="note-status-hint"
+                className="font-mono text-[11px] text-emerald-700 dark:text-emerald-400"
               >
-                {trendLines.length} {trendLines.length === 1 ? 'line' : 'lines'}
+                Click chart at target time to place note (Esc to cancel)
               </span>
             )}
-            <button
-              type="button"
-              data-testid="trendline-undo"
-              onClick={handleUndo}
-              disabled={trendLines.length === 0 && !draftStart}
-              aria-label="Undo last trend line"
-              title="Undo last trend line"
-              className="inline-flex items-center gap-1 rounded-md border border-zinc-300 bg-white px-2 py-1 text-[11px] font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-40 dark:border-zinc-700 dark:bg-[#18181B] dark:text-zinc-300 dark:hover:bg-zinc-800"
-            >
-              <Undo2 className="h-3 w-3" aria-hidden="true" />
-              Undo
-            </button>
-            <button
-              type="button"
-              data-testid="trendline-clear"
-              onClick={handleClearAll}
-              disabled={trendLines.length === 0 && !draftStart}
-              aria-label="Clear all trend lines"
-              title="Clear all trend lines"
-              className="inline-flex items-center gap-1 rounded-md border border-zinc-300 bg-white px-2 py-1 text-[11px] font-medium text-zinc-700 transition-colors hover:border-red-300 hover:bg-red-50 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-40 dark:border-zinc-700 dark:bg-[#18181B] dark:text-zinc-300 dark:hover:border-red-900 dark:hover:bg-red-950/40 dark:hover:text-red-400"
-            >
-              <Trash2 className="h-3 w-3" aria-hidden="true" />
-              Clear
-            </button>
           </div>
+
+          {enableDrawing && (
+            <div className="flex items-center gap-1.5">
+              {countParts.length > 0 && (
+                <span
+                  data-testid="trendline-count-label"
+                  className="mr-1 font-mono text-[11px] text-zinc-500 dark:text-zinc-400"
+                >
+                  {countParts.join(' · ')}
+                </span>
+              )}
+              <button
+                type="button"
+                data-testid="trendline-undo"
+                onClick={handleUndo}
+                disabled={totalAnnotations === 0 && !draftStart && !pendingNoteAnchor}
+                aria-label="Undo last chart annotation"
+                title="Undo last chart annotation"
+                className="inline-flex items-center gap-1 rounded-md border border-zinc-300 bg-white px-2 py-1 text-[11px] font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-40 dark:border-zinc-700 dark:bg-[#18181B] dark:text-zinc-300 dark:hover:bg-zinc-800"
+              >
+                <Undo2 className="h-3 w-3" aria-hidden="true" />
+                Undo
+              </button>
+              <button
+                type="button"
+                data-testid="trendline-clear"
+                onClick={handleClearAll}
+                disabled={totalAnnotations === 0 && !draftStart && !pendingNoteAnchor}
+                aria-label="Clear all chart annotations"
+                title="Clear all chart annotations"
+                className="inline-flex items-center gap-1 rounded-md border border-zinc-300 bg-white px-2 py-1 text-[11px] font-medium text-zinc-700 transition-colors hover:border-red-300 hover:bg-red-50 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-40 dark:border-zinc-700 dark:bg-[#18181B] dark:text-zinc-300 dark:hover:border-red-900 dark:hover:bg-red-950/40 dark:hover:text-red-400"
+              >
+                <Trash2 className="h-3 w-3" aria-hidden="true" />
+                Clear
+              </button>
+            </div>
+          )}
         </div>
       )}
 
-      {/* Candlestick Canvas + Synchronized SVG Trend Line Overlay */}
-      <div className="relative w-full" style={{ minHeight: `${height}px` }}>
+      {/* Candlestick Canvas + Synchronized SVG & HTML Annotation Overlays */}
+      <div className="relative w-full" style={{ minHeight: `${activeHeight}px` }}>
         <div
           ref={containerRef}
           data-testid="candlestick-chart"
           className="w-full"
-          style={{ minHeight: `${height}px` }}
+          style={{ minHeight: `${activeHeight}px` }}
         />
+
+        {/* RSI(14) Lower-Pane Legend Badge */}
+        {enableRsiOverlay && showRsi && rsiAvailable && (
+          <div
+            data-testid="rsi-overlay-badge"
+            className="pointer-events-none absolute bottom-7 left-3 z-10 inline-flex items-center gap-2 rounded border border-purple-500/30 bg-white/90 px-2 py-0.5 font-mono text-[10px] text-zinc-800 backdrop-blur dark:bg-[#111114]/90 dark:text-zinc-200"
+          >
+            <span className="h-2 w-2 rounded-full bg-purple-500" aria-hidden="true" />
+            <span className="font-semibold text-purple-600 dark:text-purple-400">
+              RSI({rsiPeriod})
+            </span>
+            {rsiData.latestValue !== null && (
+              <span className="tabular-nums font-medium">{rsiData.latestValue.toFixed(2)}</span>
+            )}
+            {rsiData.zone && (
+              <span
+                className={
+                  rsiData.zone === 'overbought'
+                    ? 'text-red-600 dark:text-red-400'
+                    : rsiData.zone === 'oversold'
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-zinc-500 dark:text-zinc-400'
+                }
+              >
+                · {rsiData.zone}
+              </span>
+            )}
+            <span className="text-zinc-400">70/30</span>
+          </div>
+        )}
 
         {enableDrawing && (
           <svg
@@ -522,7 +861,7 @@ export function CandlestickChart({
             onClick={handleOverlayClick}
             onMouseMove={handleOverlayMouseMove}
             className={`absolute inset-0 z-10 h-full w-full select-none ${
-              drawMode ? 'pointer-events-auto cursor-crosshair' : 'pointer-events-none'
+              interactionMode !== 'pan' ? 'pointer-events-auto cursor-crosshair' : 'pointer-events-none'
             }`}
           >
             {/* Rendered user-drawn trend lines */}
@@ -530,7 +869,6 @@ export function CandlestickChart({
               const isSelected = selectedLineId === seg.id;
               return (
                 <g key={seg.id} data-testid="chart-trendline" data-trendline-id={seg.id}>
-                  {/* Wide transparent hit target so user can select lines even outside draw mode */}
                   <line
                     x1={seg.x1}
                     y1={seg.y1}
@@ -538,14 +876,18 @@ export function CandlestickChart({
                     y2={seg.y2}
                     stroke="transparent"
                     strokeWidth={14}
-                    className={drawMode ? 'pointer-events-none' : 'pointer-events-auto cursor-pointer'}
+                    className={
+                      interactionMode !== 'pan'
+                        ? 'pointer-events-none'
+                        : 'pointer-events-auto cursor-pointer'
+                    }
                     onClick={(e) => {
-                      if (drawMode) return;
+                      if (interactionMode !== 'pan') return;
                       e.stopPropagation();
+                      setSelectedNoteId(null);
                       setSelectedLineId((prev) => (prev === seg.id ? null : seg.id));
                     }}
                   />
-                  {/* Subtle halo when selected */}
                   {isSelected && (
                     <line
                       x1={seg.x1}
@@ -567,7 +909,6 @@ export function CandlestickChart({
                     strokeWidth={isSelected ? 2.5 : 2}
                     strokeLinecap="round"
                   />
-                  {/* Endpoint anchor handles */}
                   <circle
                     cx={seg.x1}
                     cy={seg.y1}
@@ -588,7 +929,46 @@ export function CandlestickChart({
               );
             })}
 
-            {/* Live draft anchor & dashed preview while placing second point */}
+            {/* Vertical anchor pins for time-anchored chart text notes */}
+            {renderedNotes.map((noteAnchor) => {
+              const isSelected = selectedNoteId === noteAnchor.id;
+              const stemTopY = Math.max(18, noteAnchor.y - 22);
+              return (
+                <g key={`pin-${noteAnchor.id}`}>
+                  <line
+                    x1={noteAnchor.x}
+                    y1={noteAnchor.y}
+                    x2={noteAnchor.x}
+                    y2={stemTopY}
+                    stroke={noteAnchor.color}
+                    strokeWidth={isSelected ? 2 : 1.5}
+                    strokeDasharray="3 2"
+                  />
+                  <circle
+                    cx={noteAnchor.x}
+                    cy={noteAnchor.y}
+                    r={isSelected ? 5 : 4}
+                    fill={noteAnchor.color}
+                    stroke={theme === 'dark' ? '#111114' : '#FFFFFF'}
+                    strokeWidth={1.5}
+                  />
+                </g>
+              );
+            })}
+
+            {/* Pending note anchor dot while user types note */}
+            {pendingNoteAnchor && (
+              <circle
+                cx={pendingNoteAnchor.x}
+                cy={pendingNoteAnchor.y}
+                r={5}
+                fill={activeColor}
+                stroke={theme === 'dark' ? '#09090B' : '#FFFFFF'}
+                strokeWidth={2}
+              />
+            )}
+
+            {/* Live draft anchor & dashed preview while placing second trend line point */}
             {draftStartScreen && (
               <circle
                 cx={draftStartScreen.x}
@@ -622,7 +1002,118 @@ export function CandlestickChart({
           </svg>
         )}
 
-        {/* Live slope readout pill during active drag/placement */}
+        {/* Time-Anchored Floating Text Note Callouts */}
+        {enableDrawing && renderedNotes.length > 0 && (
+          <div className="pointer-events-none absolute inset-0 z-20 overflow-hidden">
+            {renderedNotes.map((anchor, idx) => {
+              const isSelected = selectedNoteId === anchor.id;
+              const clampedLeft = Math.max(
+                8,
+                Math.min(anchor.x - 16, Math.max(8, chartSize.width - 190))
+              );
+              const clampedTop = Math.max(8, anchor.y - 44);
+              return (
+                <div
+                  key={anchor.id}
+                  data-testid="chart-note-marker"
+                  data-note-id={anchor.id}
+                  style={{ left: `${clampedLeft}px`, top: `${clampedTop}px`, maxWidth: '182px' }}
+                  className={`pointer-events-auto absolute flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] shadow-md backdrop-blur transition-colors ${
+                    isSelected
+                      ? 'border-emerald-500 bg-white text-zinc-950 ring-1 ring-emerald-500/40 dark:bg-[#18181B] dark:text-zinc-50'
+                      : 'border-zinc-300 bg-white/95 text-zinc-900 hover:border-zinc-400 dark:border-zinc-700 dark:bg-[#18181B]/95 dark:text-zinc-100'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setSelectedLineId(null);
+                      setSelectedNoteId(isSelected ? null : anchor.id);
+                    }}
+                    title={`${formatChartNoteTime(anchor.time)} UTC · ${formatTrendLinePrice(anchor.price)} — ${anchor.text}`}
+                    className="flex min-w-0 items-center gap-1.5 text-left"
+                  >
+                    <span
+                      className="h-2 w-2 shrink-0 rounded-full"
+                      style={{ backgroundColor: anchor.color }}
+                      aria-hidden="true"
+                    />
+                    <span className="truncate font-medium">{anchor.text}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleRemoveNote(anchor.id);
+                    }}
+                    aria-label={`Delete chart note ${idx + 1}`}
+                    className="shrink-0 rounded p-0.5 text-zinc-400 hover:bg-zinc-200 hover:text-red-600 dark:hover:bg-zinc-800 dark:hover:text-red-400"
+                  >
+                    <X className="h-2.5 w-2.5" aria-hidden="true" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Inline Note Composer Popover */}
+        {enableDrawing && pendingNoteAnchor && (
+          <form
+            data-testid="chart-note-composer"
+            onSubmit={handleSaveNote}
+            style={{ left: `${composerLeft}px`, top: `${composerTop}px`, width: '260px' }}
+            className="absolute z-30 space-y-2 rounded-lg border border-zinc-300 bg-white p-2.5 text-xs shadow-xl dark:border-zinc-700 dark:bg-[#18181B]"
+          >
+            <div className="flex items-center justify-between gap-2 font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
+              <span>{formatChartNoteTime(pendingNoteAnchor.point.time)} UTC</span>
+              <span className="tabular-nums">
+                {formatTrendLinePrice(pendingNoteAnchor.point.price)}
+              </span>
+            </div>
+            <input
+              ref={noteInputRef}
+              type="text"
+              data-testid="chart-note-input"
+              aria-label="Chart note text"
+              value={draftNoteText}
+              onChange={(e) => setDraftNoteText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setPendingNoteAnchor(null);
+                  setDraftNoteText('');
+                }
+              }}
+              maxLength={140}
+              placeholder="Add technical note..."
+              className="w-full rounded-md border border-zinc-300 bg-zinc-50 px-2 py-1.5 text-xs text-zinc-950 placeholder:text-zinc-400 focus:border-emerald-500 focus:bg-white focus:outline-none dark:border-zinc-700 dark:bg-[#111114] dark:text-zinc-50 dark:focus:border-emerald-500 dark:focus:bg-[#111114]"
+            />
+            <div className="flex items-center justify-end gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingNoteAnchor(null);
+                  setDraftNoteText('');
+                }}
+                className="rounded-md border border-zinc-300 px-2 py-1 text-[11px] font-medium text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                data-testid="chart-note-save"
+                disabled={!sanitizeNoteText(draftNoteText)}
+                className="rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Save Note
+              </button>
+            </div>
+          </form>
+        )}
+
+        {/* Live slope readout pill during active trend line placement */}
         {enableDrawing && drawMode && draftStart && hoverPoint && previewMetrics && (
           <div className="pointer-events-none absolute left-3 top-3 z-20 rounded-md border border-zinc-200 bg-white/95 px-2.5 py-1 font-mono text-[11px] text-zinc-900 shadow-sm backdrop-blur dark:border-zinc-700 dark:bg-[#111114]/95 dark:text-zinc-100">
             {formatTrendLinePrice(draftStart.price)} → {formatTrendLinePrice(hoverPoint.price)} (
@@ -641,8 +1132,8 @@ export function CandlestickChart({
         )}
       </div>
 
-      {/* Drawn Trend Lines Summary Strip */}
-      {enableDrawing && trendLines.length > 0 && (
+      {/* Drawn Trend Lines & Time-Anchored Notes Summary Strip */}
+      {enableDrawing && (trendLines.length > 0 || notes.length > 0) && (
         <div
           data-testid="trendline-list"
           className="flex flex-wrap items-center gap-2 border-t border-zinc-200 bg-zinc-50/70 px-3 py-2 text-[11px] dark:border-zinc-800 dark:bg-[#0D0D10]"
@@ -661,7 +1152,10 @@ export function CandlestickChart({
               >
                 <button
                   type="button"
-                  onClick={() => setSelectedLineId(isSelected ? null : line.id)}
+                  onClick={() => {
+                    setSelectedNoteId(null);
+                    setSelectedLineId(isSelected ? null : line.id);
+                  }}
                   className="inline-flex items-center gap-1.5 text-left"
                 >
                   <span
@@ -677,6 +1171,49 @@ export function CandlestickChart({
                   onClick={() => handleRemoveLine(line.id)}
                   aria-label={`Remove trend line ${index + 1}`}
                   className="ml-0.5 rounded p-0.5 text-zinc-400 hover:bg-zinc-200 hover:text-red-600 dark:hover:bg-zinc-800 dark:hover:text-red-400"
+                >
+                  <X className="h-3 w-3" aria-hidden="true" />
+                </button>
+              </div>
+            );
+          })}
+
+          {notes.map((note, index) => {
+            const isSelected = selectedNoteId === note.id;
+            return (
+              <div
+                key={note.id}
+                data-testid="note-list-item"
+                className={`inline-flex max-w-full items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] transition-colors ${
+                  isSelected
+                    ? 'border-emerald-500 bg-emerald-500/10 text-zinc-950 dark:text-zinc-50'
+                    : 'border-zinc-200 bg-white text-zinc-700 dark:border-zinc-800 dark:bg-[#111114] dark:text-zinc-300'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedLineId(null);
+                    setSelectedNoteId(isSelected ? null : note.id);
+                  }}
+                  className="inline-flex min-w-0 items-center gap-1.5 text-left"
+                >
+                  <span
+                    className="h-2 w-2 shrink-0 rounded-full"
+                    style={{ backgroundColor: note.color }}
+                    aria-hidden="true"
+                  />
+                  <span className="shrink-0 font-mono font-semibold">N{index + 1}</span>
+                  <span className="shrink-0 font-mono text-[10px] text-zinc-500">
+                    {formatChartNoteTime(note.time)}
+                  </span>
+                  <span className="max-w-[180px] truncate">{note.text}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleRemoveNote(note.id)}
+                  aria-label={`Remove note ${index + 1}`}
+                  className="ml-0.5 shrink-0 rounded p-0.5 text-zinc-400 hover:bg-zinc-200 hover:text-red-600 dark:hover:bg-zinc-800 dark:hover:text-red-400"
                 >
                   <X className="h-3 w-3" aria-hidden="true" />
                 </button>
