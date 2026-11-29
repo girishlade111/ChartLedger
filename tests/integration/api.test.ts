@@ -1040,6 +1040,38 @@ test('Full-stack API, Security, Tenant Isolation, RAG, SSE & Billing Integration
       `Expected double_bottom in ${JSON.stringify(dbRes.data.patterns)}`
     );
   });
+
+  await t.test('24. Real-time AI News & Social Sentiment endpoint enforces auth, validates ticker symbols, and returns structured report or clean upstream error', async () => {
+    const unauth = await reqJson('/api/sentiment/news-social?symbol=BTCUSDT');
+    assert.equal(unauth.status, 401);
+
+    const invalidSymAuthed = await reqJson('/api/sentiment/news-social?symbol=X', {
+      token: tokenA,
+    });
+    assert.equal(invalidSymAuthed.status, 400);
+
+    const liveRes = await reqJson('/api/sentiment/news-social?symbol=BTCUSDT', {
+      token: tokenA,
+    });
+
+    if (liveRes.status === 200) {
+      const report = liveRes.data.report;
+      assert.equal(report.symbol, 'BTCUSDT');
+      assert.ok(report.score >= 0 && report.score <= 100);
+      assert.equal(
+        report.bullishPercent + report.bearishPercent + report.neutralPercent,
+        100
+      );
+      assert.ok(Array.isArray(report.headlines));
+      assert.ok(Array.isArray(report.citations));
+    } else {
+      assert.ok(
+        [429, 502, 503].includes(liveRes.status),
+        `Expected 200 or clean upstream error (429/502/503), got ${liveRes.status}: ${JSON.stringify(liveRes.data)}`
+      );
+      assert.ok(typeof liveRes.data.error === 'string' && liveRes.data.error.length > 0);
+    }
+  });
 });
 
 

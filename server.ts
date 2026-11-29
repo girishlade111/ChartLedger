@@ -12,6 +12,7 @@ import alertsAndPortfolioRoutes from './src/server/routes/alertsAndPortfolioRout
 import snapshotsAndAnomalyRoutes from './src/server/routes/snapshotsAndAnomalyRoutes.ts';
 import backtestingRoutes from './src/server/routes/backtestingRoutes.ts';
 import correlationAndPatternRoutes from './src/server/routes/correlationAndPatternRoutes.ts';
+import sentimentAiRoutes from './src/server/routes/sentimentAiRoutes.ts';
 
 async function startServer() {
   const app = express();
@@ -77,6 +78,7 @@ async function startServer() {
   app.use(snapshotsAndAnomalyRoutes);
   app.use(backtestingRoutes);
   app.use(correlationAndPatternRoutes);
+  app.use(sentimentAiRoutes);
 
   // Mount Vite middleware in dev or serve built SPA in production
   if (!isProd) {

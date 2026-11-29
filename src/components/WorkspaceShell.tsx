@@ -114,6 +114,7 @@ export function WorkspaceShell({ onGoPublicHome }: WorkspaceShellProps) {
   const [chatAnalysisId, setChatAnalysisId] = useState<string | null>(null);
   const [chatInitialPrompt, setChatInitialPrompt] = useState<string | null>(null);
   const [analyzeSymbol, setAnalyzeSymbol] = useState<string | undefined>(undefined);
+  const [activeAssetSymbol, setActiveAssetSymbol] = useState<string>('BTCUSDT');
   const [alertDraftSymbol, setAlertDraftSymbol] = useState<string | undefined>(undefined);
   const [alertDraftPrice, setAlertDraftPrice] = useState<number | null>(null);
   const [selectedHistoryId, setSelectedHistoryId] = useState<string | null>(null);
@@ -610,10 +611,12 @@ export function WorkspaceShell({ onGoPublicHome }: WorkspaceShellProps) {
                 instruments={searchCatalog}
                 reports={analyses}
                 onSelectInstrument={(sym) => {
+                  setActiveAssetSymbol(sym);
                   setAnalyzeSymbol(sym);
                   setSection('new-analysis');
                 }}
                 onSetAlertForInstrument={(sym, price) => {
+                  setActiveAssetSymbol(sym);
                   setAlertDraftSymbol(sym);
                   setAlertDraftPrice(price ?? null);
                   setSection('alerts');
@@ -941,6 +944,7 @@ export function WorkspaceShell({ onGoPublicHome }: WorkspaceShellProps) {
                       onNewAlertsDetected={pushCandlestickAnomalyToasts}
                       onUnacknowledgedChange={setCandlestickUnreadCount}
                       onAnalyzeSymbol={(sym) => {
+                        setActiveAssetSymbol(sym);
                         setAnalyzeSymbol(sym);
                         setSection('new-analysis');
                       }}
@@ -951,11 +955,13 @@ export function WorkspaceShell({ onGoPublicHome }: WorkspaceShellProps) {
                     <PortfolioSummaryWidget
                       theme={theme}
                       onSetAlertForSymbol={(sym, price) => {
+                        setActiveAssetSymbol(sym);
                         setAlertDraftSymbol(sym);
                         setAlertDraftPrice(price ?? null);
                         setSection('alerts');
                       }}
                       onAnalyzeSymbol={(sym) => {
+                        setActiveAssetSymbol(sym);
                         setAnalyzeSymbol(sym);
                         setSection('new-analysis');
                       }}
@@ -968,10 +974,25 @@ export function WorkspaceShell({ onGoPublicHome }: WorkspaceShellProps) {
                     <HoldingsValue30dSection theme={theme} refreshTrigger={holdingsVersion} />
                   );
                 } else if (widgetId === 'market-sentiment') {
+                  const availableSentimentSymbols = Array.from(
+                    new Set(
+                      [
+                        ...holdingSearchMeta.map((h) => h.symbol),
+                        ...watchlistEntries.map((w) => w.symbol),
+                        ...analyses
+                          .map((a) => (typeof a.symbol === 'string' ? a.symbol : ''))
+                          .filter(Boolean),
+                      ].filter(Boolean)
+                    )
+                  );
                   body = (
                     <MarketSentimentWidget
                       refreshTrigger={holdingsVersion}
+                      activeSymbol={activeAssetSymbol}
+                      availableSymbols={availableSentimentSymbols}
+                      onSelectActiveSymbol={setActiveAssetSymbol}
                       onAnalyzeSymbol={(sym) => {
+                        setActiveAssetSymbol(sym);
                         setAnalyzeSymbol(sym);
                         setSection('new-analysis');
                       }}

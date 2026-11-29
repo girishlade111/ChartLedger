@@ -14,6 +14,7 @@ import {
   Check,
   FileJson,
   FileSpreadsheet,
+  Layers,
   Loader2,
   MessageSquarePlus,
   Pencil,
@@ -66,8 +67,17 @@ import {
   type DetectedChartPattern,
   type PatternScreenGeometry,
 } from '../utils/chartPatterns';
+import {
+  computeFibScreenGeometry,
+  createFibRetracementId,
+  DEFAULT_FIB_COLOR,
+  formatFibPrice,
+  formatFibSummary,
+  type ChartFibRetracement,
+  type FibRetracementScreenGeometry,
+} from '../utils/fibonacciRetracement';
 
-type InteractionMode = 'pan' | 'trendline' | 'note';
+type InteractionMode = 'pan' | 'trendline' | 'fibonacci' | 'note';
 
 const patternRecognitionCache = new Map<
   string,
@@ -135,8 +145,12 @@ export function CandlestickChart({
   const [activeColor, setActiveColor] = useState<string>(TREND_LINE_COLORS[0].hex);
   const [trendLines, setTrendLines] = useState<ChartTrendLine[]>(initialAnnotations.trendLines);
   const [notes, setNotes] = useState<ChartTextNote[]>(initialAnnotations.notes);
+  const [fibRetracements, setFibRetracements] = useState<ChartFibRetracement[]>(
+    initialAnnotations.fibRetracements
+  );
   const [selectedLineId, setSelectedLineId] = useState<string | null>(null);
   const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
+  const [selectedFibId, setSelectedFibId] = useState<string | null>(null);
   const [draftStart, setDraftStart] = useState<TrendLinePoint | null>(null);
   const [hoverPoint, setHoverPoint] = useState<TrendLinePoint | null>(null);
   const [pendingNoteAnchor, setPendingNoteAnchor] = useState<{
@@ -166,29 +180,32 @@ export function CandlestickChart({
   const patternScanKeyRef = useRef<string>('');
 
   const drawMode = interactionMode === 'trendline';
+  const fibMode = interactionMode === 'fibonacci';
   const noteMode = interactionMode === 'note';
 
   const rsiData = useMemo(() => computeRsiSeries(candles, rsiPeriod), [candles, rsiPeriod]);
   const rsiAvailable = rsiData.points.length > 0;
   const activeHeight = showRsi && rsiAvailable ? Math.max(height, 390) : height;
 
-  // Reload saved trend lines + text notes when storageKey changes
+  // Reload saved trend lines + text notes + Fibonacci retracements when storageKey changes
   useEffect(() => {
     const loaded = loadChartAnnotations(storageKey);
     setTrendLines(loaded.trendLines);
     setNotes(loaded.notes);
+    setFibRetracements(loaded.fibRetracements);
     setSelectedLineId(null);
     setSelectedNoteId(null);
+    setSelectedFibId(null);
     setDraftStart(null);
     setHoverPoint(null);
     setPendingNoteAnchor(null);
     setDraftNoteText('');
   }, [storageKey]);
 
-  // Persist trend lines and text notes together whenever either changes
+  // Persist trend lines, notes, and Fibonacci retracements together whenever any changes
   useEffect(() => {
-    saveChartAnnotations(storageKey, trendLines, notes);
-  }, [storageKey, trendLines, notes]);
+    saveChartAnnotations(storageKey, trendLines, notes, fibRetracements);
+  }, [storageKey, trendLines, notes, fibRetracements]);
 
   // Monitor rendered candlestick data for price spikes or volatility drops
   useEffect(() => {
@@ -541,9 +558,10 @@ export function CandlestickChart({
           setHoverPoint(null);
         } else if (interactionMode !== 'pan') {
           setInteractionMode('pan');
-        } else if (selectedLineId || selectedNoteId) {
+        } else if (selectedLineId || selectedNoteId || selectedFibId) {
           setSelectedLineId(null);
           setSelectedNoteId(null);
+          setSelectedFibId(null);
         }
       } else if (e.key === 'Delete' || e.key === 'Backspace') {
         if (selectedLineId) {
@@ -554,13 +572,25 @@ export function CandlestickChart({
           e.preventDefault();
           setNotes((prev) => prev.filter((n) => n.id !== selectedNoteId));
           setSelectedNoteId(null);
+        } else if (selectedFibId) {
+          e.preventDefault();
+          setFibRetracements((prev) => prev.filter((f) => f.id !== selectedFibId));
+          setSelectedFibId(null);
         }
       }
     };
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [enableDrawing, pendingNoteAnchor, draftStart, interactionMode, selectedLineId, selectedNoteId]);
+  }, [
+    enableDrawing,
+    pendingNoteAnchor,
+    draftStart,
+    interactionMode,
+    selectedLineId,
+    selectedNoteId,
+    selectedFibId,
+  ]);
 
   const projectPoint = useCallback((point: TrendLinePoint): { x: number; y: number } | null => {
     const chart = chartRef.current;
@@ -671,10 +701,36 @@ export function CandlestickChart({
     chartReadyTick,
   ]);
 
+  const priceToScreenY = useCallback((price: number): number | null => {
+    const series = candleSeriesRef.current;
+    if (!series) return null;
+    const y = series.priceToCoordinate(price);
+    return y !== null && Number.isFinite(y) ? Number(y) : null;
+  }, []);
+
+  const renderedFibs = useMemo<FibRetracementScreenGeometry[]>(() => {
+    void viewportTick;
+    void chartSize;
+    void chartReadyTick;
+    if (fibRetracements.length === 0) return [];
+    const out: FibRetracementScreenGeometry[] = [];
+    for (const fib of fibRetracements) {
+      const geom = computeFibScreenGeometry(
+        fib,
+        projectPoint,
+        priceToScreenY,
+        chartSize.width,
+        chartSize.height
+      );
+      if (geom) out.push(geom);
+    }
+    return out;
+  }, [fibRetracements, projectPoint, priceToScreenY, viewportTick, chartSize, chartReadyTick]);
+
   const previewSegment = useMemo(() => {
     void viewportTick;
     void chartSize;
-    if (!draftStart || !hoverPoint) return null;
+    if (!drawMode || !draftStart || !hoverPoint) return null;
     return computeTrendLineScreenSegment(
       {
         id: 'draft-preview',
@@ -685,7 +741,26 @@ export function CandlestickChart({
       },
       projectPoint
     );
-  }, [draftStart, hoverPoint, activeColor, projectPoint, viewportTick, chartSize]);
+  }, [drawMode, draftStart, hoverPoint, activeColor, projectPoint, viewportTick, chartSize]);
+
+  const previewFib = useMemo<FibRetracementScreenGeometry | null>(() => {
+    void viewportTick;
+    void chartSize;
+    if (!fibMode || !draftStart || !hoverPoint) return null;
+    return computeFibScreenGeometry(
+      {
+        id: 'draft-fib-preview',
+        start: draftStart,
+        end: hoverPoint,
+        color: activeColor || DEFAULT_FIB_COLOR,
+        createdAt: '',
+      },
+      projectPoint,
+      priceToScreenY,
+      chartSize.width,
+      chartSize.height
+    );
+  }, [fibMode, draftStart, hoverPoint, activeColor, projectPoint, priceToScreenY, viewportTick, chartSize]);
 
   const draftStartScreen = useMemo(() => {
     void viewportTick;
@@ -714,6 +789,7 @@ export function CandlestickChart({
         setHoverPoint(pt);
         setSelectedLineId(null);
         setSelectedNoteId(null);
+        setSelectedFibId(null);
       } else {
         const newLine: ChartTrendLine = {
           id: createTrendLineId(),
@@ -725,6 +801,32 @@ export function CandlestickChart({
         setTrendLines((prev) => [...prev, newLine]);
         setSelectedLineId(newLine.id);
         setSelectedNoteId(null);
+        setSelectedFibId(null);
+        setDraftStart(null);
+        setHoverPoint(null);
+      }
+      return;
+    }
+
+    if (fibMode) {
+      if (!draftStart) {
+        setDraftStart(pt);
+        setHoverPoint(pt);
+        setSelectedLineId(null);
+        setSelectedNoteId(null);
+        setSelectedFibId(null);
+      } else {
+        const newFib: ChartFibRetracement = {
+          id: createFibRetracementId(),
+          start: draftStart,
+          end: pt,
+          color: activeColor || DEFAULT_FIB_COLOR,
+          createdAt: new Date().toISOString(),
+        };
+        setFibRetracements((prev) => [...prev, newFib]);
+        setSelectedFibId(newFib.id);
+        setSelectedLineId(null);
+        setSelectedNoteId(null);
         setDraftStart(null);
         setHoverPoint(null);
       }
@@ -734,13 +836,14 @@ export function CandlestickChart({
     if (noteMode) {
       setSelectedLineId(null);
       setSelectedNoteId(null);
+      setSelectedFibId(null);
       setPendingNoteAnchor({ point: pt, x: coords.x, y: coords.y });
       setDraftNoteText('');
     }
   };
 
   const handleOverlayMouseMove = (e: React.MouseEvent<SVGSVGElement>) => {
-    if (!drawMode || !draftStart) return;
+    if ((!drawMode && !fibMode) || !draftStart) return;
     const coords = getLocalCoords(e);
     if (!coords) return;
     const pt = pixelToPoint(coords.x, coords.y);
@@ -767,12 +870,13 @@ export function CandlestickChart({
     setNotes((prev) => [...prev, newNote]);
     setSelectedNoteId(newNote.id);
     setSelectedLineId(null);
+    setSelectedFibId(null);
     setPendingNoteAnchor(null);
     setDraftNoteText('');
     setInteractionMode('pan');
   };
 
-  const handleToggleMode = (target: 'trendline' | 'note') => {
+  const handleToggleMode = (target: 'trendline' | 'fibonacci' | 'note') => {
     setDraftStart(null);
     setHoverPoint(null);
     setPendingNoteAnchor(null);
@@ -791,6 +895,10 @@ export function CandlestickChart({
         setNotes((prev) =>
           prev.map((n) => (n.id === selectedNoteId ? { ...n, color: hex } : n))
         );
+      } else if (selectedFibId) {
+        setFibRetracements((prev) =>
+          prev.map((f) => (f.id === selectedFibId ? { ...f, color: hex } : f))
+        );
       }
     }
   };
@@ -807,28 +915,37 @@ export function CandlestickChart({
       return;
     }
 
+    const candidates: Array<{ kind: 'line' | 'note' | 'fib'; id: string; createdAt: string }> = [];
     const lastLine = trendLines[trendLines.length - 1];
     const lastNote = notes[notes.length - 1];
-    if (!lastLine && !lastNote) return;
+    const lastFib = fibRetracements[fibRetracements.length - 1];
+    if (lastLine) candidates.push({ kind: 'line', id: lastLine.id, createdAt: lastLine.createdAt || '' });
+    if (lastNote) candidates.push({ kind: 'note', id: lastNote.id, createdAt: lastNote.createdAt || '' });
+    if (lastFib) candidates.push({ kind: 'fib', id: lastFib.id, createdAt: lastFib.createdAt || '' });
 
-    const removeNote =
-      Boolean(lastNote) &&
-      (!lastLine || (lastNote.createdAt || '') >= (lastLine.createdAt || ''));
+    if (candidates.length === 0) return;
+    candidates.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    const latest = candidates[0];
 
-    if (removeNote && lastNote) {
+    if (latest.kind === 'fib') {
+      setFibRetracements((prev) => prev.slice(0, -1));
+      if (selectedFibId === latest.id) setSelectedFibId(null);
+    } else if (latest.kind === 'note') {
       setNotes((prev) => prev.slice(0, -1));
-      if (selectedNoteId === lastNote.id) setSelectedNoteId(null);
-    } else if (lastLine) {
+      if (selectedNoteId === latest.id) setSelectedNoteId(null);
+    } else {
       setTrendLines((prev) => prev.slice(0, -1));
-      if (selectedLineId === lastLine.id) setSelectedLineId(null);
+      if (selectedLineId === latest.id) setSelectedLineId(null);
     }
   };
 
   const handleClearAll = () => {
     setTrendLines([]);
     setNotes([]);
+    setFibRetracements([]);
     setSelectedLineId(null);
     setSelectedNoteId(null);
+    setSelectedFibId(null);
     setDraftStart(null);
     setHoverPoint(null);
     setPendingNoteAnchor(null);
@@ -846,6 +963,13 @@ export function CandlestickChart({
     setNotes((prev) => prev.filter((n) => n.id !== id));
     if (selectedNoteId === id) {
       setSelectedNoteId(null);
+    }
+  };
+
+  const handleRemoveFib = (id: string) => {
+    setFibRetracements((prev) => prev.filter((f) => f.id !== id));
+    if (selectedFibId === id) {
+      setSelectedFibId(null);
     }
   };
 
@@ -869,6 +993,7 @@ export function CandlestickChart({
         timeframe,
         trendLines: renderedSegments,
         notes: renderedNotes,
+        fibRetracements: renderedFibs,
         patterns: renderedPatterns,
         rsiInfo: {
           enabled: showRsi && rsiAvailable,
@@ -898,6 +1023,7 @@ export function CandlestickChart({
             annotations: {
               trendLines,
               notes,
+              fibRetracements,
             },
           }),
         });
@@ -945,6 +1071,7 @@ export function CandlestickChart({
         annotations: {
           trendLines,
           notes,
+          fibRetracements,
           rsiOverlayEnabled: showRsi && rsiAvailable,
         },
       },
@@ -973,10 +1100,13 @@ export function CandlestickChart({
   const previewMetrics =
     draftStart && hoverPoint ? computeTrendLineMetrics(draftStart, hoverPoint) : null;
 
-  const totalAnnotations = trendLines.length + notes.length;
+  const totalAnnotations = trendLines.length + notes.length + fibRetracements.length;
   const countParts: string[] = [];
   if (trendLines.length > 0) {
     countParts.push(`${trendLines.length} ${trendLines.length === 1 ? 'line' : 'lines'}`);
+  }
+  if (fibRetracements.length > 0) {
+    countParts.push(`${fibRetracements.length} Fib`);
   }
   if (notes.length > 0) {
     countParts.push(`${notes.length} ${notes.length === 1 ? 'note' : 'notes'}`);
@@ -998,6 +1128,7 @@ export function CandlestickChart({
     <div
       data-testid="candlestick-chart-wrapper"
       data-trendline-count={trendLines.length}
+      data-fib-count={fibRetracements.length}
       data-note-count={notes.length}
       data-rsi-enabled={showRsi && rsiAvailable ? 'true' : 'false'}
       data-pattern-count={detectedPatterns.length}
@@ -1026,6 +1157,22 @@ export function CandlestickChart({
                 >
                   <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
                   {drawMode ? 'Drawing Line' : 'Draw Trend Line'}
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="fib-draw-toggle"
+                  aria-pressed={fibMode}
+                  onClick={() => handleToggleMode('fibonacci')}
+                  title="Select two swing points to project Fibonacci retracement support and resistance levels"
+                  className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
+                    fibMode
+                      ? 'border-amber-500 bg-amber-600 text-white hover:bg-amber-500'
+                      : 'border-zinc-300 bg-white text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-[#18181B] dark:text-zinc-200 dark:hover:bg-zinc-800'
+                  }`}
+                >
+                  <Layers className="h-3.5 w-3.5" aria-hidden="true" />
+                  {fibMode ? 'Drawing Fib' : 'Fib Retracement'}
                 </button>
 
                 <button
@@ -1160,6 +1307,16 @@ export function CandlestickChart({
                 {draftStart
                   ? 'Click end point to finish (Esc to cancel)'
                   : 'Click start point on chart'}
+              </span>
+            )}
+            {fibMode && (
+              <span
+                data-testid="fib-status-hint"
+                className="font-mono text-[11px] text-amber-700 dark:text-amber-400"
+              >
+                {draftStart
+                  ? 'Click second swing extreme to project Fib levels (Esc to cancel)'
+                  : 'Click swing low or swing high anchor point'}
               </span>
             )}
             {noteMode && (
@@ -1552,7 +1709,138 @@ export function CandlestickChart({
               />
             )}
 
-            {/* Live draft anchor & dashed preview while placing second trend line point */}
+            {/* Rendered user-drawn Fibonacci retracements */}
+            {renderedFibs.map((fib) => {
+              const isSelected = selectedFibId === fib.id;
+              return (
+                <g key={fib.id} data-testid="chart-fib-retracement" data-fib-id={fib.id}>
+                  {/* Golden Pocket shaded zone (38.2% - 61.8%) */}
+                  {fib.goldenBandTopY !== null && fib.goldenBandBottomY !== null && (
+                    <rect
+                      x={fib.leftX}
+                      y={fib.goldenBandTopY}
+                      width={Math.max(4, fib.rightX - fib.leftX)}
+                      height={Math.max(2, fib.goldenBandBottomY - fib.goldenBandTopY)}
+                      fill={
+                        theme === 'dark'
+                          ? 'rgba(217, 119, 6, 0.14)'
+                          : 'rgba(217, 119, 6, 0.10)'
+                      }
+                      stroke={isSelected ? '#d97706' : 'none'}
+                      strokeOpacity={0.4}
+                    />
+                  )}
+
+                  {/* Clickable diagonal anchor hit target */}
+                  <line
+                    x1={fib.x1}
+                    y1={fib.y1}
+                    x2={fib.x2}
+                    y2={fib.y2}
+                    stroke="transparent"
+                    strokeWidth={14}
+                    className={
+                      interactionMode !== 'pan'
+                        ? 'pointer-events-none'
+                        : 'pointer-events-auto cursor-pointer'
+                    }
+                    onClick={(e) => {
+                      if (interactionMode !== 'pan') return;
+                      e.stopPropagation();
+                      setSelectedLineId(null);
+                      setSelectedNoteId(null);
+                      setSelectedFibId((prev) => (prev === fib.id ? null : fib.id));
+                    }}
+                  />
+
+                  {/* Diagonal dashed reference line between Anchor 1 & Anchor 2 */}
+                  <line
+                    x1={fib.x1}
+                    y1={fib.y1}
+                    x2={fib.x2}
+                    y2={fib.y2}
+                    stroke={theme === 'dark' ? '#A1A1AA' : '#52525B'}
+                    strokeOpacity={isSelected ? 0.9 : 0.6}
+                    strokeWidth={isSelected ? 1.8 : 1.2}
+                    strokeDasharray="4 4"
+                  />
+
+                  {/* Projected Fibonacci Support & Resistance Levels */}
+                  {fib.levels.map((lvl) => {
+                    const tagText = `${lvl.label} · ${formatFibPrice(lvl.price)}`;
+                    const tagWidth = Math.max(82, tagText.length * 5.8 + 10);
+                    const tagX = Math.max(fib.leftX + 4, fib.rightX - tagWidth - 2);
+                    const tagY = Math.max(12, Math.min(chartSize.height - 14, lvl.y - 3));
+                    return (
+                      <g key={`${fib.id}-${lvl.label}`} data-testid="chart-fib-level">
+                        <line
+                          x1={fib.leftX}
+                          y1={lvl.y}
+                          x2={fib.rightX}
+                          y2={lvl.y}
+                          stroke={lvl.color}
+                          strokeWidth={
+                            lvl.ratio === 0.618 || lvl.ratio === 0.5
+                              ? isSelected
+                                ? 2
+                                : 1.6
+                              : isSelected
+                                ? 1.5
+                                : 1.15
+                          }
+                          strokeDasharray={
+                            lvl.ratio === 0 || lvl.ratio === 1 ? undefined : '5 3'
+                          }
+                          strokeOpacity={0.92}
+                        />
+                        <rect
+                          x={tagX - 3}
+                          y={tagY - 9}
+                          width={tagWidth}
+                          height={13}
+                          rx={3}
+                          fill={
+                            theme === 'dark'
+                              ? 'rgba(17, 17, 20, 0.88)'
+                              : 'rgba(255, 255, 255, 0.92)'
+                          }
+                        />
+                        <text
+                          x={tagX + 2}
+                          y={tagY}
+                          fill={lvl.color}
+                          fontSize={9.5}
+                          fontFamily='"JetBrains Mono", monospace'
+                          fontWeight={lvl.isGoldenZone ? 700 : 600}
+                        >
+                          {tagText}
+                        </text>
+                      </g>
+                    );
+                  })}
+
+                  {/* Swing Anchor Handles */}
+                  <circle
+                    cx={fib.x1}
+                    cy={fib.y1}
+                    r={isSelected ? 4.5 : 3.5}
+                    fill={theme === 'dark' ? '#111114' : '#FFFFFF'}
+                    stroke={fib.color}
+                    strokeWidth={2}
+                  />
+                  <circle
+                    cx={fib.x2}
+                    cy={fib.y2}
+                    r={isSelected ? 4.5 : 3.5}
+                    fill={theme === 'dark' ? '#111114' : '#FFFFFF'}
+                    stroke={fib.color}
+                    strokeWidth={2}
+                  />
+                </g>
+              );
+            })}
+
+            {/* Live draft anchor & dashed preview while placing second trend line or Fibonacci point */}
             {draftStartScreen && (
               <circle
                 cx={draftStartScreen.x}
@@ -1581,6 +1869,55 @@ export function CandlestickChart({
                   r={3.5}
                   fill={previewSegment.color}
                 />
+              </g>
+            )}
+            {previewFib && (
+              <g data-testid="chart-fib-preview" opacity={0.85}>
+                {previewFib.goldenBandTopY !== null &&
+                  previewFib.goldenBandBottomY !== null && (
+                    <rect
+                      x={previewFib.leftX}
+                      y={previewFib.goldenBandTopY}
+                      width={Math.max(4, previewFib.rightX - previewFib.leftX)}
+                      height={Math.max(
+                        2,
+                        previewFib.goldenBandBottomY - previewFib.goldenBandTopY
+                      )}
+                      fill="rgba(217, 119, 6, 0.14)"
+                    />
+                  )}
+                <line
+                  x1={previewFib.x1}
+                  y1={previewFib.y1}
+                  x2={previewFib.x2}
+                  y2={previewFib.y2}
+                  stroke="#d97706"
+                  strokeWidth={1.4}
+                  strokeDasharray="4 4"
+                />
+                {previewFib.levels.map((lvl) => (
+                  <g key={`preview-fib-${lvl.label}`}>
+                    <line
+                      x1={previewFib.leftX}
+                      y1={lvl.y}
+                      x2={previewFib.rightX}
+                      y2={lvl.y}
+                      stroke={lvl.color}
+                      strokeWidth={1.2}
+                      strokeDasharray="4 3"
+                    />
+                    <text
+                      x={Math.max(previewFib.leftX + 4, previewFib.rightX - 96)}
+                      y={Math.max(12, lvl.y - 3)}
+                      fill={lvl.color}
+                      fontSize={9}
+                      fontFamily='"JetBrains Mono", monospace'
+                      fontWeight={600}
+                    >
+                      {lvl.label} · {formatFibPrice(lvl.price)}
+                    </text>
+                  </g>
+                ))}
               </g>
             )}
           </svg>
@@ -1842,8 +2179,8 @@ export function CandlestickChart({
         </div>
       )}
 
-      {/* Drawn Trend Lines & Time-Anchored Notes Summary Strip */}
-      {enableDrawing && (trendLines.length > 0 || notes.length > 0) && (
+      {/* Drawn Trend Lines, Fibonacci Retracements & Time-Anchored Notes Summary Strip */}
+      {enableDrawing && (trendLines.length > 0 || fibRetracements.length > 0 || notes.length > 0) && (
         <div
           data-testid="trendline-list"
           className="flex flex-wrap items-center gap-2 border-t border-zinc-200 bg-zinc-50/70 px-3 py-2 text-[11px] dark:border-zinc-800 dark:bg-[#0D0D10]"
@@ -1864,6 +2201,7 @@ export function CandlestickChart({
                   type="button"
                   onClick={() => {
                     setSelectedNoteId(null);
+                    setSelectedFibId(null);
                     setSelectedLineId(isSelected ? null : line.id);
                   }}
                   className="inline-flex items-center gap-1.5 text-left"
@@ -1888,6 +2226,49 @@ export function CandlestickChart({
             );
           })}
 
+          {fibRetracements.map((fib, index) => {
+            const isSelected = selectedFibId === fib.id;
+            return (
+              <div
+                key={fib.id}
+                data-testid="fib-list-item"
+                className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 font-mono transition-colors ${
+                  isSelected
+                    ? 'border-amber-500 bg-amber-500/10 text-zinc-950 dark:text-zinc-50'
+                    : 'border-zinc-200 bg-white text-zinc-700 dark:border-zinc-800 dark:bg-[#111114] dark:text-zinc-300'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedLineId(null);
+                    setSelectedNoteId(null);
+                    setSelectedFibId(isSelected ? null : fib.id);
+                  }}
+                  className="inline-flex items-center gap-1.5 text-left"
+                >
+                  <span
+                    className="h-2 w-2 shrink-0 rounded-full"
+                    style={{ backgroundColor: fib.color }}
+                    aria-hidden="true"
+                  />
+                  <span className="font-semibold text-amber-600 dark:text-amber-400">
+                    F{index + 1}
+                  </span>
+                  <span className="tabular-nums">{formatFibSummary(fib)}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleRemoveFib(fib.id)}
+                  aria-label={`Remove Fibonacci retracement ${index + 1}`}
+                  className="ml-0.5 rounded p-0.5 text-zinc-400 hover:bg-zinc-200 hover:text-red-600 dark:hover:bg-zinc-800 dark:hover:text-red-400"
+                >
+                  <X className="h-3 w-3" aria-hidden="true" />
+                </button>
+              </div>
+            );
+          })}
+
           {notes.map((note, index) => {
             const isSelected = selectedNoteId === note.id;
             return (
@@ -1904,6 +2285,7 @@ export function CandlestickChart({
                   type="button"
                   onClick={() => {
                     setSelectedLineId(null);
+                    setSelectedFibId(null);
                     setSelectedNoteId(isSelected ? null : note.id);
                   }}
                   className="inline-flex min-w-0 items-center gap-1.5 text-left"

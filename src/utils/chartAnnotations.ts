@@ -1,6 +1,10 @@
 import { RSI } from 'technicalindicators';
 import type { OhlcvCandle } from './indicators';
 import { isValidTrendLinePoint, type ChartTrendLine } from './trendLines';
+import {
+  isValidFibRetracement,
+  type ChartFibRetracement,
+} from './fibonacciRetracement';
 
 export interface RsiSeriesPoint {
   time: number;
@@ -34,9 +38,10 @@ export interface ChartNoteScreenAnchor {
 }
 
 export interface PersistedChartAnnotations {
-  version: 2;
+  version: 3;
   trendLines: ChartTrendLine[];
   notes: ChartTextNote[];
+  fibRetracements: ChartFibRetracement[];
 }
 
 export function createChartNoteId(): string {
@@ -145,14 +150,16 @@ export function computeNoteScreenAnchor(
 }
 
 /**
- * Parses persisted chart annotations, transparently supporting both the unified v2
- * `{ version: 2, trendLines, notes }` payload and legacy v1 `ChartTrendLine[]` arrays.
+ * Parses persisted chart annotations, transparently supporting v3
+ * `{ version: 3, trendLines, notes, fibRetracements }`, v2
+ * `{ version: 2, trendLines, notes }`, and legacy v1 `ChartTrendLine[]` arrays.
  */
 export function parseChartAnnotationsPayload(raw: string | null): {
   trendLines: ChartTrendLine[];
   notes: ChartTextNote[];
+  fibRetracements: ChartFibRetracement[];
 } {
-  if (!raw) return { trendLines: [], notes: [] };
+  if (!raw) return { trendLines: [], notes: [], fibRetracements: [] };
   try {
     const parsed = JSON.parse(raw);
 
@@ -168,12 +175,16 @@ export function parseChartAnnotationsPayload(raw: string | null): {
             isValidTrendLinePoint(item.end)
         ),
         notes: [],
+        fibRetracements: [],
       };
     }
 
     if (parsed && typeof parsed === 'object') {
       const rawLines = Array.isArray((parsed as any).trendLines) ? (parsed as any).trendLines : [];
       const rawNotes = Array.isArray((parsed as any).notes) ? (parsed as any).notes : [];
+      const rawFibs = Array.isArray((parsed as any).fibRetracements)
+        ? (parsed as any).fibRetracements
+        : [];
       return {
         trendLines: rawLines.filter(
           (item: any): item is ChartTrendLine =>
@@ -184,23 +195,26 @@ export function parseChartAnnotationsPayload(raw: string | null): {
             isValidTrendLinePoint(item.end)
         ),
         notes: rawNotes.filter(isValidChartNote),
+        fibRetracements: rawFibs.filter(isValidFibRetracement),
       };
     }
   } catch {
     // Ignore malformed JSON
   }
-  return { trendLines: [], notes: [] };
+  return { trendLines: [], notes: [], fibRetracements: [] };
 }
 
 export function serializeChartAnnotationsPayload(
   trendLines: ChartTrendLine[],
-  notes: ChartTextNote[]
+  notes: ChartTextNote[],
+  fibRetracements: ChartFibRetracement[] = []
 ): string | null {
-  if (trendLines.length === 0 && notes.length === 0) return null;
+  if (trendLines.length === 0 && notes.length === 0 && fibRetracements.length === 0) return null;
   const payload: PersistedChartAnnotations = {
-    version: 2,
+    version: 3,
     trendLines,
     notes,
+    fibRetracements,
   };
   return JSON.stringify(payload);
 }
@@ -208,25 +222,27 @@ export function serializeChartAnnotationsPayload(
 export function loadChartAnnotations(storageKey?: string): {
   trendLines: ChartTrendLine[];
   notes: ChartTextNote[];
+  fibRetracements: ChartFibRetracement[];
 } {
   if (!storageKey || typeof window === 'undefined' || !window.localStorage) {
-    return { trendLines: [], notes: [] };
+    return { trendLines: [], notes: [], fibRetracements: [] };
   }
   try {
     return parseChartAnnotationsPayload(window.localStorage.getItem(storageKey));
   } catch {
-    return { trendLines: [], notes: [] };
+    return { trendLines: [], notes: [], fibRetracements: [] };
   }
 }
 
 export function saveChartAnnotations(
   storageKey: string | undefined,
   trendLines: ChartTrendLine[],
-  notes: ChartTextNote[]
+  notes: ChartTextNote[],
+  fibRetracements: ChartFibRetracement[] = []
 ): void {
   if (!storageKey || typeof window === 'undefined' || !window.localStorage) return;
   try {
-    const serialized = serializeChartAnnotationsPayload(trendLines, notes);
+    const serialized = serializeChartAnnotationsPayload(trendLines, notes, fibRetracements);
     if (!serialized) {
       window.localStorage.removeItem(storageKey);
     } else {

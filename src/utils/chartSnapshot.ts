@@ -1,6 +1,10 @@
 import type { ChartNoteScreenAnchor } from './chartAnnotations';
 import { formatChartNoteTime } from './chartAnnotations';
 import type { PatternScreenGeometry } from './chartPatterns';
+import {
+  formatFibPrice,
+  type FibRetracementScreenGeometry,
+} from './fibonacciRetracement';
 import type { TrendLineScreenSegment } from './trendLines';
 
 export interface ComposeChartSnapshotInput {
@@ -13,6 +17,7 @@ export interface ComposeChartSnapshotInput {
   timeframe?: string;
   trendLines: TrendLineScreenSegment[];
   notes: ChartNoteScreenAnchor[];
+  fibRetracements?: FibRetracementScreenGeometry[];
   patterns?: PatternScreenGeometry[];
   rsiInfo?: {
     enabled: boolean;
@@ -117,6 +122,9 @@ export function composeHighResChartSnapshot(
   }
   if (input.notes.length > 0) {
     metaParts.push(`${input.notes.length} ${input.notes.length === 1 ? 'note' : 'notes'}`);
+  }
+  if (input.fibRetracements && input.fibRetracements.length > 0) {
+    metaParts.push(`${input.fibRetracements.length} Fib`);
   }
   if (input.rsiInfo?.enabled) {
     metaParts.push(`RSI(${input.rsiInfo.period})`);
@@ -239,6 +247,72 @@ export function composeHighResChartSnapshot(
       ctx.stroke();
     }
     ctx.restore();
+  }
+
+  // 4.5 Composite User-Drawn Fibonacci Retracements
+  if (input.fibRetracements && input.fibRetracements.length > 0) {
+    for (const fib of input.fibRetracements) {
+      ctx.save();
+      if (fib.goldenBandTopY !== null && fib.goldenBandBottomY !== null) {
+        ctx.fillStyle = isDark
+          ? 'rgba(217, 119, 6, 0.14)'
+          : 'rgba(217, 119, 6, 0.10)';
+        ctx.fillRect(
+          fib.leftX,
+          fib.goldenBandTopY,
+          Math.max(4, fib.rightX - fib.leftX),
+          Math.max(2, fib.goldenBandBottomY - fib.goldenBandTopY)
+        );
+      }
+
+      // Diagonal anchor reference line
+      ctx.strokeStyle = isDark ? 'rgba(161, 161, 170, 0.65)' : 'rgba(82, 82, 91, 0.55)';
+      ctx.lineWidth = 1.25;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(fib.x1, fib.y1);
+      ctx.lineTo(fib.x2, fib.y2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Horizontal support/resistance levels + labels
+      for (const lvl of fib.levels) {
+        ctx.strokeStyle = lvl.color;
+        ctx.lineWidth = lvl.ratio === 0.618 || lvl.ratio === 0.5 ? 1.6 : 1.15;
+        ctx.setLineDash(lvl.ratio === 0 || lvl.ratio === 1 ? [] : [4, 3]);
+        ctx.beginPath();
+        ctx.moveTo(fib.leftX, lvl.y);
+        ctx.lineTo(fib.rightX, lvl.y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        const tag = `${lvl.label} · ${formatFibPrice(lvl.price)}`;
+        ctx.font = '600 9.5px "JetBrains Mono", monospace';
+        const tw = ctx.measureText(tag).width;
+        const tx = Math.max(fib.leftX + 4, fib.rightX - tw - 6);
+        const ty = lvl.y - 6;
+        ctx.fillStyle = isDark ? 'rgba(17, 17, 20, 0.85)' : 'rgba(255, 255, 255, 0.90)';
+        ctx.fillRect(tx - 3, ty - 7, tw + 6, 13);
+        ctx.fillStyle = lvl.color;
+        ctx.textBaseline = 'middle';
+        ctx.fillText(tag, tx, ty);
+      }
+
+      // Anchor handles
+      for (const [cx, cy] of [
+        [fib.x1, fib.y1],
+        [fib.x2, fib.y2],
+      ]) {
+        ctx.beginPath();
+        ctx.arc(cx, cy, 3.6, 0, Math.PI * 2);
+        ctx.fillStyle = bgColor;
+        ctx.fill();
+        ctx.strokeStyle = fib.color;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
   }
 
   // 5. Composite Time-Anchored Text Notes (pins + floating callout pills)
