@@ -8,8 +8,14 @@ import {
   type IChartApi,
   type ISeriesApi,
 } from 'lightweight-charts';
-import { Activity, MessageSquarePlus, Pencil, Trash2, Undo2, X } from 'lucide-react';
+import { Activity, Camera, Check, MessageSquarePlus, Pencil, Trash2, Undo2, X } from 'lucide-react';
 import type { OhlcvCandle } from '../utils/indicators';
+import { apiFetch, getAuthToken } from '../lib/api';
+import {
+  detectCandlestickAnomalies,
+  type CandlestickAnomalyDetection,
+} from '../utils/candlestickAnomalyAlerts';
+import { composeHighResChartSnapshot } from '../utils/chartSnapshot';
 import {
   computeTrendLineMetrics,
   computeTrendLineScreenSegment,
@@ -48,6 +54,13 @@ interface CandlestickChartProps {
   enableRsiOverlay?: boolean;
   defaultShowRsi?: boolean;
   rsiPeriod?: number;
+  symbol?: string;
+  timeframe?: string;
+  title?: string;
+  analysisId?: string;
+  onSnapshotSaved?: (snapshot: { id: string; title: string; imageUrl: string }) => void;
+  onOpenGallery?: () => void;
+  onAnomaliesDetected?: (anomalies: CandlestickAnomalyDetection[]) => void;
 }
 
 export function CandlestickChart({
@@ -61,6 +74,13 @@ export function CandlestickChart({
   enableRsiOverlay = true,
   defaultShowRsi = false,
   rsiPeriod = 14,
+  symbol,
+  timeframe,
+  title,
+  analysisId,
+  onSnapshotSaved,
+  onOpenGallery,
+  onAnomaliesDetected,
 }: CandlestickChartProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -94,6 +114,10 @@ export function CandlestickChart({
   });
   const [chartReadyTick, setChartReadyTick] = useState(0);
   const [viewportTick, setViewportTick] = useState(0);
+  const [savingSnapshot, setSavingSnapshot] = useState(false);
+  const [snapshotStatus, setSnapshotStatus] = useState<string | null>(null);
+  const [snapshotSavedToGallery, setSnapshotSavedToGallery] = useState(false);
+  const anomalyNotifiedRef = useRef<string>('');
 
   const drawMode = interactionMode === 'trendline';
   const noteMode = interactionMode === 'note';
@@ -119,6 +143,22 @@ export function CandlestickChart({
   useEffect(() => {
     saveChartAnnotations(storageKey, trendLines, notes);
   }, [storageKey, trendLines, notes]);
+
+  // Monitor rendered candlestick data for price spikes or volatility drops
+  useEffect(() => {
+    if (!onAnomaliesDetected || candles.length < 2) return;
+    const key = `${symbol || 'CHART'}:${timeframe || '4H'}:${candles[candles.length - 1]?.time}`;
+    if (anomalyNotifiedRef.current === key) return;
+    const detected = detectCandlestickAnomalies({
+      symbol: symbol || 'CHART',
+      timeframe: timeframe || '4H',
+      candles,
+    });
+    if (detected.length > 0) {
+      anomalyNotifiedRef.current = key;
+      onAnomaliesDetected(detected);
+    }
+  }, [candles, symbol, timeframe, onAnomaliesDetected]);
 
   // Auto-focus inline note composer input when placed
   useEffect(() => {
@@ -631,6 +671,84 @@ export function CandlestickChart({
     }
   };
 
+  const handleCaptureSnapshot = async () => {
+    const chart = chartRef.current;
+    if (!chart || savingSnapshot) return;
+
+    setSavingSnapshot(true);
+    setSnapshotStatus(null);
+    setSnapshotSavedToGallery(false);
+
+    try {
+      const baseCanvas = chart.takeScreenshot();
+      const composed = composeHighResChartSnapshot({
+        chartCanvas: baseCanvas,
+        displayWidth: chartSize.width,
+        displayHeight: chartSize.height,
+        theme,
+        title,
+        symbol,
+        timeframe,
+        trendLines: renderedSegments,
+        notes: renderedNotes,
+        rsiInfo: {
+          enabled: showRsi && rsiAvailable,
+          period: rsiPeriod,
+          latestValue: rsiData.latestValue,
+          zone: rsiData.zone,
+        },
+      });
+
+      const token = getAuthToken();
+      if (token) {
+        const res = await apiFetch<{
+          snapshot: { id: string; title: string; imageUrl: string };
+        }>('/api/snapshots', {
+          method: 'POST',
+          body: JSON.stringify({
+            title:
+              title ||
+              `${(symbol || 'CHART').toUpperCase()} (${(timeframe || '4H').toUpperCase()}) Snapshot`,
+            symbol: symbol || 'CHART',
+            timeframe: timeframe || '4H',
+            analysisId: analysisId || null,
+            imageBase64: composed.dataUrl,
+            trendLinesCount: trendLines.length,
+            notesCount: notes.length,
+            rsiEnabled: showRsi && rsiAvailable,
+            annotations: {
+              trendLines,
+              notes,
+            },
+          }),
+        });
+        setSnapshotSavedToGallery(true);
+        setSnapshotStatus('Saved to Gallery');
+        onSnapshotSaved?.(res.snapshot);
+      } else {
+        // Fallback for unauthenticated public demo: download high-res PNG locally
+        const link = document.createElement('a');
+        link.href = composed.dataUrl;
+        const safeSym = (symbol || 'chart').replace(/[^a-zA-Z0-9_-]+/g, '_').toLowerCase();
+        link.download = `chartledger-snapshot-${safeSym}-${new Date().toISOString().slice(0, 10)}.png`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setSnapshotStatus('PNG Downloaded');
+      }
+      setTimeout(() => {
+        setSnapshotStatus(null);
+        setSnapshotSavedToGallery(false);
+      }, 4000);
+    } catch (err) {
+      console.error('Chart snapshot error:', err);
+      setSnapshotStatus('Snapshot failed');
+      setTimeout(() => setSnapshotStatus(null), 3500);
+    } finally {
+      setSavingSnapshot(false);
+    }
+  };
+
   const previewMetrics =
     draftStart && hoverPoint ? computeTrendLineMetrics(draftStart, hoverPoint) : null;
 
@@ -775,8 +893,8 @@ export function CandlestickChart({
             )}
           </div>
 
-          {enableDrawing && (
-            <div className="flex items-center gap-1.5">
+            {enableDrawing && (
+            <div className="flex flex-wrap items-center gap-1.5">
               {countParts.length > 0 && (
                 <span
                   data-testid="trendline-count-label"
@@ -784,6 +902,32 @@ export function CandlestickChart({
                 >
                   {countParts.join(' · ')}
                 </span>
+              )}
+              <button
+                type="button"
+                data-testid="chart-snapshot-btn"
+                onClick={() => void handleCaptureSnapshot()}
+                disabled={savingSnapshot || candles.length === 0}
+                aria-label="Capture high-resolution chart snapshot"
+                title="Capture high-resolution PNG snapshot including trend lines, notes, and RSI"
+                className="inline-flex items-center gap-1 rounded-md border border-zinc-300 bg-white px-2 py-1 text-[11px] font-medium text-zinc-700 transition-colors hover:border-emerald-500 hover:text-emerald-600 disabled:cursor-not-allowed disabled:opacity-40 dark:border-zinc-700 dark:bg-[#18181B] dark:text-zinc-200 dark:hover:border-emerald-500 dark:hover:text-emerald-400"
+              >
+                {snapshotStatus && snapshotStatus !== 'Snapshot failed' ? (
+                  <Check className="h-3 w-3 text-emerald-500" aria-hidden="true" />
+                ) : (
+                  <Camera className="h-3 w-3" aria-hidden="true" />
+                )}
+                {savingSnapshot ? 'Capturing...' : snapshotStatus || 'Snapshot'}
+              </button>
+              {snapshotSavedToGallery && onOpenGallery && (
+                <button
+                  type="button"
+                  data-testid="chart-snapshot-view-gallery"
+                  onClick={onOpenGallery}
+                  className="rounded-md px-1.5 py-1 text-[11px] font-medium text-emerald-600 hover:underline dark:text-emerald-400"
+                >
+                  View Gallery →
+                </button>
               )}
               <button
                 type="button"

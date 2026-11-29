@@ -594,6 +594,217 @@ test('Full-stack API, Security, Tenant Isolation, RAG, SSE & Billing Integration
     assert.ok(typeof freshSentiment.data.fetchedAt === 'string');
     assert.equal(freshSentiment.data.timeframe, '4h');
   });
+
+  await t.test('18. High-resolution chart snapshot gallery stores PNGs, serves owner-only images, and isolates tenants', async () => {
+    const unauth = await reqJson('/api/snapshots');
+    assert.equal(unauth.status, 401);
+
+    // Reject forged non-PNG base64 payloads
+    const badUpload = await reqJson('/api/snapshots', {
+      method: 'POST',
+      token: tokenA,
+      body: {
+        title: 'Bad Payload',
+        symbol: 'BTCUSDT',
+        timeframe: '4H',
+        imageBase64: `data:image/png;base64,${Buffer.from('<html>not a png</html>').toString('base64')}`,
+      },
+    });
+    assert.equal(badUpload.status, 400);
+
+    // Valid high-resolution 1600x960 PNG binary
+    const validPng = `data:image/png;base64,${buildPngWithSize(1600, 960).toString('base64')}`;
+
+    const created = await reqJson('/api/snapshots', {
+      method: 'POST',
+      token: tokenA,
+      body: {
+        title: 'BTCUSDT 4H Breakout Snapshot',
+        symbol: 'BTCUSDT',
+        timeframe: '4H',
+        imageBase64: validPng,
+        trendLinesCount: 2,
+        notesCount: 1,
+        rsiEnabled: true,
+        annotations: { noteLabels: ['Retest entry'] },
+      },
+    });
+    assert.equal(created.status, 201, `Create snapshot failed: ${JSON.stringify(created.data)}`);
+    const snap = created.data.snapshot;
+    assert.ok(snap.id);
+    assert.equal(snap.symbol, 'BTCUSDT');
+    assert.equal(snap.trendLinesCount, 2);
+    assert.equal(snap.notesCount, 1);
+    assert.equal(snap.rsiEnabled, true);
+    assert.equal(snap.width, 1600);
+    assert.equal(snap.height, 960);
+
+    // List snapshots for User A
+    const listA = await reqJson('/api/snapshots', { token: tokenA });
+    assert.equal(listA.status, 200);
+    assert.ok(listA.data.snapshots.some((s: any) => s.id === snap.id));
+
+    // Fetch image binary as User A (Authorization header and query token)
+    const imgHeaderRes = await fetch(`${BASE}/api/snapshots/${snap.id}/image`, {
+      headers: { Authorization: `Bearer ${tokenA}` },
+    });
+    assert.equal(imgHeaderRes.status, 200);
+    assert.equal(imgHeaderRes.headers.get('content-type'), 'image/png');
+    const imgBuf = Buffer.from(await imgHeaderRes.arrayBuffer());
+    assert.equal(imgBuf[0], 0x89);
+    assert.equal(imgBuf[1], 0x50);
+
+    const imgQueryRes = await fetch(
+      `${BASE}/api/snapshots/${snap.id}/image?token=${encodeURIComponent(tokenA)}`
+    );
+    assert.equal(imgQueryRes.status, 200);
+
+    // Cross-tenant isolation: User B cannot list, fetch image, or delete User A's snapshot
+    const listB = await reqJson('/api/snapshots', { token: tokenB });
+    assert.equal(listB.status, 200);
+    assert.equal(listB.data.snapshots.some((s: any) => s.id === snap.id), false);
+
+    const imgB = await fetch(`${BASE}/api/snapshots/${snap.id}/image`, {
+      headers: { Authorization: `Bearer ${tokenB}` },
+    });
+    assert.equal(imgB.status, 404);
+
+    const delB = await reqJson(`/api/snapshots/${snap.id}`, {
+      method: 'DELETE',
+      token: tokenB,
+    });
+    assert.equal(delB.status, 404);
+
+    // Owner deletes snapshot cleanly
+    const delA = await reqJson(`/api/snapshots/${snap.id}`, {
+      method: 'DELETE',
+      token: tokenA,
+    });
+    assert.equal(delA.status, 200);
+    assert.equal(delA.data.deleted, true);
+  });
+
+  await t.test('19. Automated candlestick spike & volatility drop alerts persist, dedupe, acknowledge, and isolate tenants', async () => {
+    // Update thresholds for User A
+    const cfgRes = await reqJson('/api/candlestick-alerts/config', {
+      method: 'PUT',
+      token: tokenA,
+      body: {
+        enabled: true,
+        priceSpikeThresholdPercent: 3.0,
+        volatilityDropThresholdPercent: 35,
+        timeframe: '4H',
+        symbols: ['BTCUSDT', 'ETHUSDT'],
+      },
+    });
+    assert.equal(cfgRes.status, 200);
+    assert.equal(cfgRes.data.config.priceSpikeThresholdPercent, 3.0);
+    assert.equal(cfgRes.data.config.volatilityDropThresholdPercent, 35);
+
+    // Build synthetic candles with a volatility drop followed by a separate price spike scan
+    const baseTs = 1762000000;
+    const spikeCandles = Array.from({ length: 24 }, (_, i) => ({
+      time: baseTs + i * 14400,
+      open: 100,
+      high: 101,
+      low: 99,
+      close: 100.2,
+      volume: 1000,
+    }));
+    spikeCandles.push({
+      time: baseTs + 24 * 14400,
+      open: 100.2,
+      high: 108.5,
+      low: 100.0,
+      close: 107.8,
+      volume: 5500,
+    });
+
+    const scan1 = await reqJson('/api/candlestick-alerts/scan', {
+      method: 'POST',
+      token: tokenA,
+      body: { symbol: 'BTCUSDT', timeframe: '4H', candles: spikeCandles },
+    });
+    assert.equal(scan1.status, 200, `Scan 1 failed: ${JSON.stringify(scan1.data)}`);
+    assert.ok(scan1.data.newlyDetected.length >= 1);
+    const spikeEvt = scan1.data.newlyDetected.find((e: any) => e.anomalyType === 'price_spike');
+    assert.ok(spikeEvt, 'Expected price_spike event');
+    assert.equal(spikeEvt.direction, 'up');
+
+    // Repeat identical scan -> deduplicated (0 newlyDetected)
+    const scan1Repeat = await reqJson('/api/candlestick-alerts/scan', {
+      method: 'POST',
+      token: tokenA,
+      body: { symbol: 'BTCUSDT', timeframe: '4H', candles: spikeCandles },
+    });
+    assert.equal(scan1Repeat.status, 200);
+    assert.equal(scan1Repeat.data.newlyDetected.length, 0);
+
+    // Volatility compression scan
+    const volCandles = [
+      ...Array.from({ length: 20 }, (_, i) => ({
+        time: baseTs + 1000000 + i * 14400,
+        open: 200,
+        high: 214,
+        low: 186,
+        close: 200,
+        volume: 2000,
+      })),
+      ...Array.from({ length: 5 }, (_, i) => ({
+        time: baseTs + 1000000 + (20 + i) * 14400,
+        open: 200,
+        high: 201,
+        low: 199,
+        close: 200.1,
+        volume: 500,
+      })),
+    ];
+    const scan2 = await reqJson('/api/candlestick-alerts/scan', {
+      method: 'POST',
+      token: tokenA,
+      body: { symbol: 'ETHUSDT', timeframe: '4H', candles: volCandles },
+    });
+    assert.equal(scan2.status, 200);
+    const volEvt = scan2.data.newlyDetected.find((e: any) => e.anomalyType === 'volatility_drop');
+    assert.ok(volEvt, 'Expected volatility_drop event');
+    assert.equal(volEvt.direction, 'compression');
+
+    // Cross-tenant isolation: User B cannot see, acknowledge, or delete User A's candlestick alerts
+    const listB = await reqJson('/api/candlestick-alerts', { token: tokenB });
+    assert.equal(listB.status, 200);
+    assert.equal(listB.data.events.length, 0);
+
+    const ackB = await reqJson(`/api/candlestick-alerts/${spikeEvt.id}/acknowledge`, {
+      method: 'PATCH',
+      token: tokenB,
+    });
+    assert.equal(ackB.status, 404);
+
+    // User A acknowledges spike alert & then acknowledges all
+    const ackA = await reqJson(`/api/candlestick-alerts/${spikeEvt.id}/acknowledge`, {
+      method: 'PATCH',
+      token: tokenA,
+    });
+    assert.equal(ackA.status, 200);
+    assert.equal(ackA.data.event.acknowledged, true);
+
+    const ackAllA = await reqJson('/api/candlestick-alerts/acknowledge-all', {
+      method: 'POST',
+      token: tokenA,
+    });
+    assert.equal(ackAllA.status, 200);
+
+    const afterAck = await reqJson('/api/candlestick-alerts', { token: tokenA });
+    assert.equal(afterAck.status, 200);
+    assert.equal(afterAck.data.unacknowledgedCount, 0);
+
+    // Delete event cleanly
+    const delA = await reqJson(`/api/candlestick-alerts/${spikeEvt.id}`, {
+      method: 'DELETE',
+      token: tokenA,
+    });
+    assert.equal(delA.status, 200);
+  });
 });
 
 

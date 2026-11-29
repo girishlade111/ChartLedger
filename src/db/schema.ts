@@ -418,6 +418,57 @@ export const priceAlertHistory = pgTable(
   (t) => [index('price_alert_history_user_triggered_idx').on(t.userId, t.triggeredAt)]
 );
 
+export const chartSnapshots = pgTable(
+  'chart_snapshots',
+  {
+    id: text('id').primaryKey(), // UUID
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    analysisId: text('analysis_id').references(() => analyses.id, { onDelete: 'set null' }),
+    title: text('title').notNull(),
+    symbol: text('symbol').notNull().default('CHART'),
+    timeframe: text('timeframe').notNull().default('4H'),
+    mimeType: text('mime_type').notNull().default('image/png'),
+    sizeBytes: integer('size_bytes').notNull(),
+    width: integer('width'),
+    height: integer('height'),
+    storagePath: text('storage_path').notNull(),
+    trendLinesCount: integer('trend_lines_count').notNull().default(0),
+    notesCount: integer('notes_count').notNull().default(0),
+    rsiEnabled: boolean('rsi_enabled').notNull().default(false),
+    annotationsJson: jsonb('annotations_json')
+      .$type<Record<string, unknown>>()
+      .notNull()
+      .default({}),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (t) => [index('chart_snapshots_user_created_idx').on(t.userId, t.createdAt)]
+);
+
+export const candlestickAlertEvents = pgTable(
+  'candlestick_alert_events',
+  {
+    id: text('id').primaryKey(), // UUID
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    symbol: text('symbol').notNull(),
+    timeframe: text('timeframe').notNull().default('4H'),
+    anomalyType: text('anomaly_type').notNull(), // 'price_spike' | 'volatility_drop'
+    severity: text('severity').notNull().default('medium'), // 'medium' | 'high'
+    direction: text('direction').notNull().default('up'), // 'up' | 'down' | 'compression'
+    metricValue: doublePrecision('metric_value').notNull(),
+    thresholdValue: doublePrecision('threshold_value').notNull(),
+    triggerPrice: doublePrecision('trigger_price').notNull(),
+    summary: text('summary').notNull(),
+    candleTime: integer('candle_time').notNull(),
+    acknowledged: boolean('acknowledged').notNull().default(false),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (t) => [index('candlestick_alert_events_user_created_idx').on(t.userId, t.createdAt)]
+);
+
 export const usersRelations = relations(users, ({ many, one }) => ({
   plan: one(plans, { fields: [users.planId], references: [plans.id] }),
   subscription: one(subscriptions, { fields: [users.id], references: [subscriptions.userId] }),
@@ -429,6 +480,8 @@ export const usersRelations = relations(users, ({ many, one }) => ({
   priceAlerts: many(priceAlerts),
   priceAlertHistory: many(priceAlertHistory),
   portfolioHoldings: many(portfolioHoldings),
+  chartSnapshots: many(chartSnapshots),
+  candlestickAlertEvents: many(candlestickAlertEvents),
 }));
 
 export const analysesRelations = relations(analyses, ({ one }) => ({

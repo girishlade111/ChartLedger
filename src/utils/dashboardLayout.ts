@@ -3,6 +3,7 @@ import type { PortfolioPerformancePoint } from './portfolioAndAlerts';
 export type DashboardWidgetId =
   | 'kpi-overview'
   | 'quick-actions'
+  | 'candlestick-alerts'
   | 'portfolio-summary'
   | 'holdings-value-30d'
   | 'market-sentiment'
@@ -11,6 +12,7 @@ export type DashboardWidgetId =
 export const DEFAULT_DASHBOARD_WIDGET_ORDER: DashboardWidgetId[] = [
   'kpi-overview',
   'quick-actions',
+  'candlestick-alerts',
   'portfolio-summary',
   'holdings-value-30d',
   'market-sentiment',
@@ -20,6 +22,7 @@ export const DEFAULT_DASHBOARD_WIDGET_ORDER: DashboardWidgetId[] = [
 export const DASHBOARD_WIDGET_LABELS: Record<DashboardWidgetId, string> = {
   'kpi-overview': 'Workspace Usage KPIs',
   'quick-actions': 'Quick Research Actions',
+  'candlestick-alerts': 'Candlestick Spike & Volatility Alerts',
   'portfolio-summary': 'Asset Holdings & Performance',
   'holdings-value-30d': '30-Day Holdings Value Trend',
   'market-sentiment': 'Market Sentiment',

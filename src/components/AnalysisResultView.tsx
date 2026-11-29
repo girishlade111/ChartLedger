@@ -18,6 +18,7 @@ import type { OhlcvCandle } from '../utils/indicators';
 import { CandlestickChart } from './CandlestickChart';
 import { apiFetch, getAuthToken } from '../lib/api';
 import { buildAnalysisIndicatorsCsv, triggerCsvDownload } from '../utils/csvExport';
+import type { CandlestickAnomalyDetection } from '../utils/candlestickAnomalyAlerts';
 
 interface AnalysisResultViewProps {
   recordId: string;
@@ -34,6 +35,9 @@ interface AnalysisResultViewProps {
   onDelete?: () => void;
   onOpenChat?: (analysisId: string, prompt?: string) => void;
   onRename?: (newTitle: string) => void;
+  onOpenGallery?: () => void;
+  onSnapshotSaved?: () => void;
+  onAnomaliesDetected?: (anomalies: CandlestickAnomalyDetection[]) => void;
 }
 
 export function AnalysisResultView({
@@ -51,6 +55,9 @@ export function AnalysisResultView({
   onDelete,
   onOpenChat,
   onRename,
+  onOpenGallery,
+  onSnapshotSaved,
+  onAnomaliesDetected,
 }: AnalysisResultViewProps) {
   const [copied, setCopied] = useState(false);
   const [shareUrl, setShareUrl] = useState<string | null>(null);
@@ -432,6 +439,13 @@ export function AnalysisResultView({
                 supportLevel={supportLevel}
                 resistanceLevel={resistanceLevel}
                 storageKey={`chartledger:trendlines:${recordId}`}
+                symbol={result.chart.symbol || undefined}
+                timeframe={result.chart.timeframe || undefined}
+                title={title}
+                analysisId={isDemoFixture ? undefined : recordId}
+                onOpenGallery={onOpenGallery}
+                onSnapshotSaved={onSnapshotSaved}
+                onAnomaliesDetected={onAnomaliesDetected}
               />
             </div>
           )}

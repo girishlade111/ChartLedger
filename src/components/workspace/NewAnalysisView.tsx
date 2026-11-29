@@ -3,6 +3,7 @@ import { ImagePlus, Loader2, Sparkles, Upload, X } from 'lucide-react';
 import { apiFetch } from '../../lib/api';
 import type { AnalysisResult } from '../../utils/analysisSchema';
 import type { DemoScenarioId, OhlcvCandle } from '../../utils/indicators';
+import type { CandlestickAnomalyDetection } from '../../utils/candlestickAnomalyAlerts';
 import { AnalysisResultView } from '../AnalysisResultView';
 
 interface NewAnalysisViewProps {
@@ -10,6 +11,9 @@ interface NewAnalysisViewProps {
   initialSymbol?: string;
   onAnalysisCreated: (record: any) => void;
   onOpenChat: (analysisId: string, prompt?: string) => void;
+  onOpenGallery?: () => void;
+  onSnapshotSaved?: () => void;
+  onAnomaliesDetected?: (anomalies: CandlestickAnomalyDetection[]) => void;
 }
 
 const PIPELINE_STAGES = [
@@ -24,6 +28,9 @@ export function NewAnalysisView({
   initialSymbol,
   onAnalysisCreated,
   onOpenChat,
+  onOpenGallery,
+  onSnapshotSaved,
+  onAnomaliesDetected,
 }: NewAnalysisViewProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [uploadId, setUploadId] = useState<string | null>(null);
@@ -232,6 +239,9 @@ export function NewAnalysisView({
           candles={completed.candles}
           theme={theme}
           onOpenChat={onOpenChat}
+          onOpenGallery={onOpenGallery}
+          onSnapshotSaved={onSnapshotSaved}
+          onAnomaliesDetected={onAnomaliesDetected}
         />
       </div>
     );

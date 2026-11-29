@@ -13,6 +13,7 @@ import {
   GripVertical,
   HelpCircle,
   History,
+  Image as ImageIcon,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -61,6 +62,12 @@ import { AlertHistoryView } from './workspace/AlertHistoryView';
 import { GlobalWorkspaceSearch } from './workspace/GlobalWorkspaceSearch';
 import { PriceAlertToastStack } from './workspace/PriceAlertToastStack';
 import {
+  CandlestickAlertsWidget,
+  type CandlestickAlertEventRecord,
+} from './workspace/CandlestickAlertsWidget';
+import { SnapshotGalleryView } from './workspace/SnapshotGalleryView';
+import type { CandlestickAnomalyDetection } from '../utils/candlestickAnomalyAlerts';
+import {
   AdminDashboardView,
   BillingAndWidgetsView,
   SettingsView,
@@ -72,6 +79,7 @@ export type WorkspaceSection =
   | 'chat'
   | 'history'
   | 'saved'
+  | 'gallery'
   | 'watchlist'
   | 'alerts'
   | 'alert-history'
@@ -104,6 +112,9 @@ export function WorkspaceShell({ onGoPublicHome }: WorkspaceShellProps) {
   const [alertDraftPrice, setAlertDraftPrice] = useState<number | null>(null);
   const [selectedHistoryId, setSelectedHistoryId] = useState<string | null>(null);
   const [triggeredAlertsCount, setTriggeredAlertsCount] = useState(0);
+  const [candlestickUnreadCount, setCandlestickUnreadCount] = useState(0);
+  const [candlestickAlertsVersion, setCandlestickAlertsVersion] = useState(0);
+  const [galleryVersion, setGalleryVersion] = useState(0);
   const [holdingsVersion, setHoldingsVersion] = useState(0);
 
   const [monitoredAlerts, setMonitoredAlerts] = useState<MonitoredPriceAlert[]>([]);
@@ -146,6 +157,68 @@ export function WorkspaceShell({ onGoPublicHome }: WorkspaceShellProps) {
       }, 12_000);
     }
   }, []);
+
+  const pushCandlestickAnomalyToasts = useCallback(
+    (items: Array<CandlestickAlertEventRecord | CandlestickAnomalyDetection>) => {
+      if (items.length === 0) return;
+      const mapped: TriggeredAlertNotification[] = items.map((item) => {
+        const isSpike = item.anomalyType === 'price_spike';
+        const key =
+          'dedupeKey' in item
+            ? `candle:${item.dedupeKey}`
+            : `candle:${item.id}:${item.candleTime}`;
+        return {
+          dedupeKey: key,
+          alertId: 'id' in item ? item.id : item.dedupeKey,
+          symbol: item.symbol,
+          condition: item.direction === 'down' ? 'below' : 'above',
+          targetPrice: item.triggerPrice,
+          triggeredPrice: item.triggerPrice,
+          note: isSpike
+            ? `${item.timeframe} Price Spike (${item.direction === 'down' ? '-' : '+'}${item.metricValue.toFixed(2)}% vs ${item.thresholdValue}% threshold)`
+            : `${item.timeframe} Volatility Drop (-${item.metricValue.toFixed(1)}% ATR compression vs ${item.thresholdValue}% threshold)`,
+          source: 'realtime_engine',
+          triggeredAt: 'createdAt' in item ? item.createdAt : new Date().toISOString(),
+        };
+      });
+      pushTriggeredAlerts(mapped);
+    },
+    [pushTriggeredAlerts]
+  );
+
+  // Automated background candlestick price-spike & volatility-drop scan
+  useEffect(() => {
+    let active = true;
+    const runBackgroundScan = async () => {
+      try {
+        const res = await apiFetch<{
+          newlyDetected?: CandlestickAlertEventRecord[];
+          unacknowledgedCount?: number;
+        }>('/api/candlestick-alerts/scan', {
+          method: 'POST',
+          body: JSON.stringify({}),
+        });
+        if (!active) return;
+        if (typeof res.unacknowledgedCount === 'number') {
+          setCandlestickUnreadCount(res.unacknowledgedCount);
+        }
+        if (res.newlyDetected && res.newlyDetected.length > 0) {
+          pushCandlestickAnomalyToasts(res.newlyDetected);
+          setCandlestickAlertsVersion((v) => v + 1);
+        }
+      } catch {
+        // Silent background scan retry on next interval
+      }
+    };
+
+    const initialTimer = setTimeout(() => void runBackgroundScan(), 2500);
+    const interval = setInterval(() => void runBackgroundScan(), 45_000);
+    return () => {
+      active = false;
+      clearTimeout(initialTimer);
+      clearInterval(interval);
+    };
+  }, [pushCandlestickAnomalyToasts]);
 
   const [widgetOrder, setWidgetOrder] = useState<DashboardWidgetId[]>(() =>
     normalizeDashboardOrder(user?.preferencesJson?.dashboardWidgetOrder)
@@ -392,6 +465,7 @@ export function WorkspaceShell({ onGoPublicHome }: WorkspaceShellProps) {
     { id: 'chat', label: 'AI Research Chat', icon: MessageSquare },
     { id: 'history', label: 'Analysis History', icon: History },
     { id: 'saved', label: 'Saved Analyses', icon: Star },
+    { id: 'gallery', label: 'Chart Gallery', icon: ImageIcon },
     { id: 'watchlist', label: 'Watchlist', icon: Eye },
     { id: 'alerts', label: 'Price Alerts', icon: Bell },
     { id: 'alert-history', label: 'Alert History', icon: ClipboardList },
@@ -574,15 +648,25 @@ export function WorkspaceShell({ onGoPublicHome }: WorkspaceShellProps) {
 
               <button
                 type="button"
-                onClick={() => setSection('alerts')}
-                aria-label="Open real-time price alerts"
+                onClick={() =>
+                  setSection(
+                    candlestickUnreadCount > 0 && triggeredAlertsCount === 0
+                      ? 'overview'
+                      : 'alerts'
+                  )
+                }
+                aria-label="Open price and candlestick alerts"
                 className="relative rounded-lg border border-zinc-200 p-2 text-zinc-600 hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900"
-                title="Price Alerts"
+                title={
+                  candlestickUnreadCount > 0
+                    ? `${triggeredAlertsCount} price alerts · ${candlestickUnreadCount} candlestick alerts`
+                    : 'Price Alerts'
+                }
               >
                 <Bell className="h-4 w-4" />
-                {triggeredAlertsCount > 0 && (
+                {triggeredAlertsCount + candlestickUnreadCount > 0 && (
                   <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-emerald-600 px-1 font-mono text-[9px] font-bold text-white">
-                    {triggeredAlertsCount}
+                    {triggeredAlertsCount + candlestickUnreadCount}
                   </span>
                 )}
               </button>
@@ -842,6 +926,18 @@ export function WorkspaceShell({ onGoPublicHome }: WorkspaceShellProps) {
                       </div>
                     </section>
                   );
+                } else if (widgetId === 'candlestick-alerts') {
+                  body = (
+                    <CandlestickAlertsWidget
+                      refreshSignal={candlestickAlertsVersion}
+                      onNewAlertsDetected={pushCandlestickAnomalyToasts}
+                      onUnacknowledgedChange={setCandlestickUnreadCount}
+                      onAnalyzeSymbol={(sym) => {
+                        setAnalyzeSymbol(sym);
+                        setSection('new-analysis');
+                      }}
+                    />
+                  );
                 } else if (widgetId === 'portfolio-summary') {
                   body = (
                     <PortfolioSummaryWidget
@@ -1080,6 +1176,11 @@ export function WorkspaceShell({ onGoPublicHome }: WorkspaceShellProps) {
               initialSymbol={analyzeSymbol}
               onAnalysisCreated={() => void loadWorkspaceData()}
               onOpenChat={handleOpenChat}
+              onOpenGallery={() => setSection('gallery')}
+              onSnapshotSaved={() => setGalleryVersion((v) => v + 1)}
+              onAnomaliesDetected={(detected) => {
+                pushCandlestickAnomalyToasts(detected);
+              }}
             />
           )}
 
@@ -1104,6 +1205,11 @@ export function WorkspaceShell({ onGoPublicHome }: WorkspaceShellProps) {
               onClearInitialSelected={() => setSelectedHistoryId(null)}
               onRefresh={loadWorkspaceData}
               onOpenChat={handleOpenChat}
+              onOpenGallery={() => setSection('gallery')}
+              onSnapshotSaved={() => setGalleryVersion((v) => v + 1)}
+              onAnomaliesDetected={(detected) => {
+                pushCandlestickAnomalyToasts(detected);
+              }}
             />
           )}
 
@@ -1114,6 +1220,18 @@ export function WorkspaceShell({ onGoPublicHome }: WorkspaceShellProps) {
               theme={theme}
               onRefresh={loadWorkspaceData}
               onOpenChat={handleOpenChat}
+              onOpenGallery={() => setSection('gallery')}
+              onSnapshotSaved={() => setGalleryVersion((v) => v + 1)}
+              onAnomaliesDetected={(detected) => {
+                pushCandlestickAnomalyToasts(detected);
+              }}
+            />
+          )}
+
+          {section === 'gallery' && (
+            <SnapshotGalleryView
+              refreshSignal={galleryVersion}
+              onGoToNewAnalysis={() => setSection('new-analysis')}
             />
           )}
 

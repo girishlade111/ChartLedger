@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { ArrowLeftRight, Plus, Star, Trash2 } from 'lucide-react';
 import { apiFetch } from '../../lib/api';
 import type { AnalysisResult } from '../../utils/analysisSchema';
+import type { CandlestickAnomalyDetection } from '../../utils/candlestickAnomalyAlerts';
 import { AnalysisResultView } from '../AnalysisResultView';
 
 interface AnalysisRecord {
@@ -27,6 +28,9 @@ interface HistoryViewProps {
   onClearInitialSelected?: () => void;
   onRefresh: () => Promise<void>;
   onOpenChat: (analysisId: string, prompt?: string) => void;
+  onOpenGallery?: () => void;
+  onSnapshotSaved?: () => void;
+  onAnomaliesDetected?: (anomalies: CandlestickAnomalyDetection[]) => void;
 }
 
 export function AnalysisHistoryView({
@@ -37,6 +41,9 @@ export function AnalysisHistoryView({
   onClearInitialSelected,
   onRefresh,
   onOpenChat,
+  onOpenGallery,
+  onSnapshotSaved,
+  onAnomaliesDetected,
 }: HistoryViewProps) {
   const [search, setSearch] = useState('');
   const [marketFilter, setMarketFilter] = useState('all');
@@ -187,6 +194,9 @@ export function AnalysisHistoryView({
           onRename={(t) => handleRename(selected, t)}
           onDelete={() => handleDelete(selected.id)}
           onOpenChat={onOpenChat}
+          onOpenGallery={onOpenGallery}
+          onSnapshotSaved={onSnapshotSaved}
+          onAnomaliesDetected={onAnomaliesDetected}
         />
       </div>
     );
