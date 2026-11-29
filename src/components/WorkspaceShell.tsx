@@ -10,6 +10,7 @@ import {
   Download,
   Eye,
   FilePlus2,
+  FlaskConical,
   GripVertical,
   HelpCircle,
   History,
@@ -66,6 +67,7 @@ import {
   type CandlestickAlertEventRecord,
 } from './workspace/CandlestickAlertsWidget';
 import { SnapshotGalleryView } from './workspace/SnapshotGalleryView';
+import { BacktestingView } from './workspace/BacktestingView';
 import type { CandlestickAnomalyDetection } from '../utils/candlestickAnomalyAlerts';
 import {
   AdminDashboardView,
@@ -76,6 +78,7 @@ import {
 export type WorkspaceSection =
   | 'overview'
   | 'new-analysis'
+  | 'backtesting'
   | 'chat'
   | 'history'
   | 'saved'
@@ -462,6 +465,7 @@ export function WorkspaceShell({ onGoPublicHome }: WorkspaceShellProps) {
   const navItems: Array<{ id: WorkspaceSection; label: string; icon: any; adminOnly?: boolean }> = [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
     { id: 'new-analysis', label: 'New Analysis', icon: FilePlus2 },
+    { id: 'backtesting', label: 'Backtesting', icon: FlaskConical },
     { id: 'chat', label: 'AI Research Chat', icon: MessageSquare },
     { id: 'history', label: 'Analysis History', icon: History },
     { id: 'saved', label: 'Saved Analyses', icon: Star },
@@ -1285,6 +1289,8 @@ export function WorkspaceShell({ onGoPublicHome }: WorkspaceShellProps) {
               onGoToAlerts={() => setSection('alerts')}
             />
           )}
+
+          {section === 'backtesting' && <BacktestingView theme={theme} />}
 
           {section === 'knowledge' && <KnowledgeBaseView />}
 

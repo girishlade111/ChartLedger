@@ -469,6 +469,30 @@ export const candlestickAlertEvents = pgTable(
   (t) => [index('candlestick_alert_events_user_created_idx').on(t.userId, t.createdAt)]
 );
 
+export const backtestRuns = pgTable(
+  'backtest_runs',
+  {
+    id: text('id').primaryKey(), // UUID
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    name: text('name').notNull(),
+    symbol: text('symbol').notNull(),
+    timeframe: text('timeframe').notNull().default('4H'),
+    dataSource: text('data_source').notNull().default('live_ohlcv'),
+    strategyType: text('strategy_type').notNull(), // 'ma_crossover' | 'rsi_reversion' | 'bollinger_bands' | 'macd_crossover' | 'custom_rules'
+    configJson: jsonb('config_json').$type<Record<string, unknown>>().notNull().default({}),
+    metricsJson: jsonb('metrics_json').$type<Record<string, unknown>>().notNull().default({}),
+    tradesCount: integer('trades_count').notNull().default(0),
+    totalReturnPercent: doublePrecision('total_return_percent').notNull().default(0),
+    winRatePercent: doublePrecision('win_rate_percent').notNull().default(0),
+    maxDrawdownPercent: doublePrecision('max_drawdown_percent').notNull().default(0),
+    sharpeRatio: doublePrecision('sharpe_ratio').notNull().default(0),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (t) => [index('backtest_runs_user_created_idx').on(t.userId, t.createdAt)]
+);
+
 export const usersRelations = relations(users, ({ many, one }) => ({
   plan: one(plans, { fields: [users.planId], references: [plans.id] }),
   subscription: one(subscriptions, { fields: [users.id], references: [subscriptions.userId] }),
@@ -482,6 +506,7 @@ export const usersRelations = relations(users, ({ many, one }) => ({
   portfolioHoldings: many(portfolioHoldings),
   chartSnapshots: many(chartSnapshots),
   candlestickAlertEvents: many(candlestickAlertEvents),
+  backtestRuns: many(backtestRuns),
 }));
 
 export const analysesRelations = relations(analyses, ({ one }) => ({

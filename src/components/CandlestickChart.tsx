@@ -8,14 +8,31 @@ import {
   type IChartApi,
   type ISeriesApi,
 } from 'lightweight-charts';
-import { Activity, Camera, Check, MessageSquarePlus, Pencil, Trash2, Undo2, X } from 'lucide-react';
-import type { OhlcvCandle } from '../utils/indicators';
+import {
+  Activity,
+  Camera,
+  Check,
+  FileJson,
+  FileSpreadsheet,
+  MessageSquarePlus,
+  Pencil,
+  Trash2,
+  Undo2,
+  X,
+} from 'lucide-react';
+import type { ComputedIndicator, OhlcvCandle } from '../utils/indicators';
 import { apiFetch, getAuthToken } from '../lib/api';
 import {
   detectCandlestickAnomalies,
   type CandlestickAnomalyDetection,
 } from '../utils/candlestickAnomalyAlerts';
 import { composeHighResChartSnapshot } from '../utils/chartSnapshot';
+import {
+  buildRawCandlesAndIndicatorsDataset,
+  buildRawCandlesExcelBytes,
+  triggerExcelDownload,
+  triggerJsonDownload,
+} from '../utils/rawDataExport';
 import {
   computeTrendLineMetrics,
   computeTrendLineScreenSegment,
@@ -58,6 +75,7 @@ interface CandlestickChartProps {
   timeframe?: string;
   title?: string;
   analysisId?: string;
+  summaryIndicators?: ComputedIndicator[];
   onSnapshotSaved?: (snapshot: { id: string; title: string; imageUrl: string }) => void;
   onOpenGallery?: () => void;
   onAnomaliesDetected?: (anomalies: CandlestickAnomalyDetection[]) => void;
@@ -78,6 +96,7 @@ export function CandlestickChart({
   timeframe,
   title,
   analysisId,
+  summaryIndicators,
   onSnapshotSaved,
   onOpenGallery,
   onAnomaliesDetected,
@@ -749,6 +768,48 @@ export function CandlestickChart({
     }
   };
 
+  const handleExportRawJson = () => {
+    if (candles.length === 0) return;
+    const dataset = buildRawCandlesAndIndicatorsDataset({
+      candles,
+      symbol,
+      timeframe,
+      title,
+      summaryIndicators,
+    });
+    const safeSym = dataset.symbol.replace(/[^a-zA-Z0-9_-]+/g, '_').toLowerCase();
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    triggerJsonDownload(
+      {
+        ...dataset,
+        annotations: {
+          trendLines,
+          notes,
+          rsiOverlayEnabled: showRsi && rsiAvailable,
+        },
+      },
+      `chartledger-raw-${safeSym}-${dataset.timeframe.toLowerCase()}-${dateStamp}.json`
+    );
+  };
+
+  const handleExportRawExcel = () => {
+    if (candles.length === 0) return;
+    const dataset = buildRawCandlesAndIndicatorsDataset({
+      candles,
+      symbol,
+      timeframe,
+      title,
+      summaryIndicators,
+    });
+    const safeSym = dataset.symbol.replace(/[^a-zA-Z0-9_-]+/g, '_').toLowerCase();
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    const bytes = buildRawCandlesExcelBytes(dataset);
+    triggerExcelDownload(
+      bytes,
+      `chartledger-raw-${safeSym}-${dataset.timeframe.toLowerCase()}-${dateStamp}.xlsx`
+    );
+  };
+
   const previewMetrics =
     draftStart && hoverPoint ? computeTrendLineMetrics(draftStart, hoverPoint) : null;
 
@@ -903,6 +964,30 @@ export function CandlestickChart({
                   {countParts.join(' · ')}
                 </span>
               )}
+              <button
+                type="button"
+                data-testid="chart-export-json-btn"
+                onClick={handleExportRawJson}
+                disabled={candles.length === 0}
+                aria-label="Export raw candlestick and indicator data as JSON"
+                title="Download raw OHLCV candlesticks and calculated indicator series as JSON"
+                className="inline-flex items-center gap-1 rounded-md border border-zinc-300 bg-white px-2 py-1 text-[11px] font-medium text-zinc-700 transition-colors hover:border-emerald-500 hover:text-emerald-600 disabled:cursor-not-allowed disabled:opacity-40 dark:border-zinc-700 dark:bg-[#18181B] dark:text-zinc-200 dark:hover:border-emerald-500 dark:hover:text-emerald-400"
+              >
+                <FileJson className="h-3 w-3" aria-hidden="true" />
+                JSON
+              </button>
+              <button
+                type="button"
+                data-testid="chart-export-xlsx-btn"
+                onClick={handleExportRawExcel}
+                disabled={candles.length === 0}
+                aria-label="Export raw candlestick and indicator data as Excel"
+                title="Download multi-sheet Excel (.xlsx) workbook with raw OHLCV candles and indicators"
+                className="inline-flex items-center gap-1 rounded-md border border-zinc-300 bg-white px-2 py-1 text-[11px] font-medium text-zinc-700 transition-colors hover:border-emerald-500 hover:text-emerald-600 disabled:cursor-not-allowed disabled:opacity-40 dark:border-zinc-700 dark:bg-[#18181B] dark:text-zinc-200 dark:hover:border-emerald-500 dark:hover:text-emerald-400"
+              >
+                <FileSpreadsheet className="h-3 w-3" aria-hidden="true" />
+                Excel
+              </button>
               <button
                 type="button"
                 data-testid="chart-snapshot-btn"

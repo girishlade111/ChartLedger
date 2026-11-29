@@ -805,6 +805,119 @@ test('Full-stack API, Security, Tenant Isolation, RAG, SSE & Billing Integration
     });
     assert.equal(delA.status, 200);
   });
+
+  await t.test('20. Backtesting engine runs custom indicator strategies, persists runs, and enforces tenant isolation', async () => {
+    const unauth = await reqJson('/api/backtests');
+    assert.equal(unauth.status, 401);
+
+    const runRes = await reqJson('/api/backtests/run', {
+      method: 'POST',
+      token: tokenA,
+      body: {
+        name: 'Integration EMA 8/21 Test',
+        symbol: 'BTCUSDT',
+        timeframe: '4H',
+        dataSourceMode: 'fixture_btc',
+        candleCount: 180,
+        strategyType: 'ma_crossover',
+        maType: 'EMA',
+        fastPeriod: 8,
+        slowPeriod: 21,
+        initialCapital: 10000,
+        stopLossPercent: 5,
+        takeProfitPercent: 12,
+      },
+    });
+    assert.equal(runRes.status, 201, `Backtest run failed: ${JSON.stringify(runRes.data)}`);
+    const savedRun = runRes.data.run;
+    const btResult = runRes.data.result;
+    assert.ok(savedRun?.id);
+    assert.equal(savedRun.symbol, 'BTCUSDT');
+    assert.equal(btResult.bars.length, 180);
+    assert.ok(btResult.metrics.totalTrades >= 2);
+    assert.ok(typeof btResult.metrics.sharpeRatio === 'number');
+
+    // List runs for User A
+    const listA = await reqJson('/api/backtests', { token: tokenA });
+    assert.equal(listA.status, 200);
+    assert.ok(listA.data.runs.some((r: any) => r.id === savedRun.id));
+
+    // Fetch single run for User A
+    const getA = await reqJson(`/api/backtests/${savedRun.id}`, { token: tokenA });
+    assert.equal(getA.status, 200);
+    assert.equal(getA.data.run.name, 'Integration EMA 8/21 Test');
+
+    // Tenant isolation: User B cannot list, view, or delete User A's backtest run
+    const listB = await reqJson('/api/backtests', { token: tokenB });
+    assert.equal(listB.status, 200);
+    assert.equal(listB.data.runs.some((r: any) => r.id === savedRun.id), false);
+
+    const getB = await reqJson(`/api/backtests/${savedRun.id}`, { token: tokenB });
+    assert.equal(getB.status, 404);
+
+    const delB = await reqJson(`/api/backtests/${savedRun.id}`, {
+      method: 'DELETE',
+      token: tokenB,
+    });
+    assert.equal(delB.status, 404);
+
+    // Owner deletes run cleanly
+    const delA = await reqJson(`/api/backtests/${savedRun.id}`, {
+      method: 'DELETE',
+      token: tokenA,
+    });
+    assert.equal(delA.status, 200);
+    assert.equal(delA.data.deleted, true);
+  });
+
+  await t.test('21. Raw candlestick and indicator export endpoint returns valid JSON and Excel (.xlsx) workbooks', async () => {
+    const baseTs = 1762000000;
+    const candles = Array.from({ length: 45 }, (_, i) => {
+      const c = 100 + Math.sin(i * 0.3) * 5 + i * 0.2;
+      return {
+        time: baseTs + i * 14400,
+        open: c - 0.4,
+        high: c + 1.2,
+        low: c - 1.2,
+        close: c,
+        volume: 1200 + i * 15,
+      };
+    });
+
+    // JSON export
+    const jsonRes = await reqJson('/api/export/ohlcv', {
+      method: 'POST',
+      token: tokenA,
+      body: { format: 'json', symbol: 'BTCUSDT', timeframe: '4H', candles },
+    });
+    assert.equal(jsonRes.status, 200);
+    assert.equal(jsonRes.data.candleCount, 45);
+    assert.equal(jsonRes.data.candles.length, 45);
+    assert.ok(jsonRes.data.candles[44].rsi14 !== null);
+    assert.ok(jsonRes.data.summaryIndicators.length >= 5);
+
+    // Excel (.xlsx) export
+    const xlsxRes = await fetch(`${BASE}/api/export/ohlcv`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${tokenA}`,
+      },
+      body: JSON.stringify({ format: 'xlsx', symbol: 'BTCUSDT', timeframe: '4H', candles }),
+    });
+    assert.equal(xlsxRes.status, 200);
+    assert.ok(
+      (xlsxRes.headers.get('content-type') || '').includes(
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+      )
+    );
+    const xlsxBuf = Buffer.from(await xlsxRes.arrayBuffer());
+    assert.ok(xlsxBuf.length > 3000);
+    assert.equal(xlsxBuf[0], 0x50); // 'P'
+    assert.equal(xlsxBuf[1], 0x4b); // 'K'
+    assert.equal(xlsxBuf[2], 0x03);
+    assert.equal(xlsxBuf[3], 0x04);
+  });
 });
 
 

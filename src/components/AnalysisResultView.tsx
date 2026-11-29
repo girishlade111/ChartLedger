@@ -18,6 +18,11 @@ import type { OhlcvCandle } from '../utils/indicators';
 import { CandlestickChart } from './CandlestickChart';
 import { apiFetch, getAuthToken } from '../lib/api';
 import { buildAnalysisIndicatorsCsv, triggerCsvDownload } from '../utils/csvExport';
+import {
+  buildRawCandlesAndIndicatorsDataset,
+  buildRawCandlesExcelBytes,
+  triggerExcelDownload,
+} from '../utils/rawDataExport';
 import type { CandlestickAnomalyDetection } from '../utils/candlestickAnomalyAlerts';
 
 interface AnalysisResultViewProps {
@@ -175,6 +180,22 @@ export function AnalysisResultView({
     triggerCsvDownload(csv, `chartledger-indicators-${safeSymbol}-${dateStamp}.csv`);
     setExportedIndicatorsCsv(true);
     setTimeout(() => setExportedIndicatorsCsv(false), 2500);
+  };
+
+  const handleDownloadRawExcel = () => {
+    const dataset = buildRawCandlesAndIndicatorsDataset({
+      candles: candles || [],
+      symbol: result.chart.symbol || undefined,
+      timeframe: result.chart.timeframe || undefined,
+      title,
+      summaryIndicators: result.technicalIndicators,
+    });
+    const safeSymbol = (result.chart.symbol || recordId.slice(0, 8))
+      .replace(/[^a-zA-Z0-9_-]+/g, '_')
+      .toLowerCase();
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    const bytes = buildRawCandlesExcelBytes(dataset);
+    triggerExcelDownload(bytes, `chartledger-data-${safeSymbol}-${dateStamp}.xlsx`);
   };
 
   const handleCreateShare = async () => {
@@ -338,6 +359,16 @@ export function AnalysisResultView({
           </button>
           <button
             type="button"
+            data-testid="header-export-raw-excel-btn"
+            onClick={handleDownloadRawExcel}
+            disabled={result.technicalIndicators.length === 0 && (!candles || candles.length === 0)}
+            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-zinc-200 bg-white px-3 py-2 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-800 dark:bg-[#111114] dark:text-zinc-300 dark:hover:bg-zinc-900"
+          >
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            Excel (.xlsx)
+          </button>
+          <button
+            type="button"
             onClick={() => window.print()}
             aria-label="Print report"
             className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-zinc-200 bg-white px-3 py-2 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-50 dark:border-zinc-800 dark:bg-[#111114] dark:text-zinc-300 dark:hover:bg-zinc-900"
@@ -443,6 +474,7 @@ export function AnalysisResultView({
                 timeframe={result.chart.timeframe || undefined}
                 title={title}
                 analysisId={isDemoFixture ? undefined : recordId}
+                summaryIndicators={result.technicalIndicators}
                 onOpenGallery={onOpenGallery}
                 onSnapshotSaved={onSnapshotSaved}
                 onAnomaliesDetected={onAnomaliesDetected}

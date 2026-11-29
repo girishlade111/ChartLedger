@@ -10,6 +10,7 @@ import chatAndRagRoutes from './src/server/routes/chatAndRagRoutes.ts';
 import workspaceRoutes, { handleStripeWebhook } from './src/server/routes/workspaceRoutes.ts';
 import alertsAndPortfolioRoutes from './src/server/routes/alertsAndPortfolioRoutes.ts';
 import snapshotsAndAnomalyRoutes from './src/server/routes/snapshotsAndAnomalyRoutes.ts';
+import backtestingRoutes from './src/server/routes/backtestingRoutes.ts';
 
 async function startServer() {
   const app = express();
@@ -73,6 +74,7 @@ async function startServer() {
   app.use(workspaceRoutes);
   app.use(alertsAndPortfolioRoutes);
   app.use(snapshotsAndAnomalyRoutes);
+  app.use(backtestingRoutes);
 
   // Mount Vite middleware in dev or serve built SPA in production
   if (!isProd) {
